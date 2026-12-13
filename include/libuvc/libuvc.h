@@ -382,7 +382,8 @@ typedef struct uvc_input_terminal {
   uint16_t wObjectiveFocalLengthMin;
   uint16_t wObjectiveFocalLengthMax;
   uint16_t wOcularFocalLength;
-  /** Camera controls (meaning of bits given in {uvc_ct_ctrl_selector}) */
+  /** Supported camera controls. For bit positions, see bmControls in the
+   * UVC Camera Terminal Descriptor. These positions differ from control selectors. */
   uint64_t bmControls;
 } uvc_input_terminal_t;
 
@@ -398,7 +399,8 @@ typedef struct uvc_processing_unit {
   uint8_t bUnitID;
   /** Index of the terminal from which the device accepts images */
   uint8_t bSourceID;
-  /** Processing controls (meaning of bits given in {uvc_pu_ctrl_selector}) */
+  /** Supported processing controls. For bit positions, see bmControls in the
+   * UVC Processing Unit Descriptor. These positions differ from control selectors. */
   uint64_t bmControls;
 } uvc_processing_unit_t;
 
