@@ -34,3 +34,10 @@ struct timespec get_abs_future_time_coarse(unsigned milli)
     NORMALISE_TIMESPEC(future, milli);
     return future;
 }
+
+static inline uint64_t mach_ticks_to_us(uint64_t ticks, mach_timebase_info_data_t timebase)
+{
+    // The product of a 64-bit tick count and a 32-bit numerator needs up to 96 bits.
+    __uint128_t scaled = (__uint128_t)ticks * timebase.numer;
+    return (uint64_t)(scaled / (1000ULL * timebase.denom));
+}
