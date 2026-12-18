@@ -1425,6 +1425,7 @@ uvc_error_t uvc_scan_streaming(uvc_device_info_t *info,
   size_t buffer_left, block_size;
   uvc_error_t ret, parse_ret;
   uvc_streaming_interface_t *stream_if;
+  int ep;
 
   UVC_ENTER();
 
@@ -1441,6 +1442,20 @@ uvc_error_t uvc_scan_streaming(uvc_device_info_t *info,
   if_desc = &(info->config->interface[interface_idx].altsetting[0]);
   buffer = if_desc->extra;
   buffer_left = if_desc->extra_length;
+
+  /* Some cameras put the class-specific VideoStreaming descriptors after the
+     endpoint descriptor instead of before it, so libusb attaches them to
+     that endpoint's extra bytes and the interface's are empty. Take them
+     from the first endpoint that has any.
+
+     libusb before 1.0.30 can return a NULL endpoint array with a non-zero
+     bNumEndpoints, if the descriptors are cut short before the endpoint. */
+  if (if_desc->endpoint != NULL) {
+    for (ep = 0; buffer_left == 0 && ep < if_desc->bNumEndpoints; ++ep) {
+      buffer = if_desc->endpoint[ep].extra;
+      buffer_left = if_desc->endpoint[ep].extra_length;
+    }
+  }
 
   stream_if = calloc(1, sizeof(*stream_if));
   stream_if->parent = info;
