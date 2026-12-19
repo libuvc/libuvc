@@ -273,7 +273,7 @@ static uvc_error_t uvc_open_internal(uvc_device_t *dev, struct libusb_device_han
  * @param sys_dev the platform-specific system device handle
  * @param context UVC context to prepare the device
  * @param[out] devh Handle on opened device
- * @return Error opening device or SUCCESS
+ * @return Error opening device or SUCCESS; UVC_ERROR_BUSY if sys_dev is wrapped already in this context
  */
 uvc_error_t uvc_wrap(
     int sys_dev,
@@ -283,6 +283,16 @@ uvc_error_t uvc_wrap(
   struct libusb_device_handle *usb_devh;
 
   UVC_ENTER();
+
+  /* libusb makes a new libusb_device for each wrap, so uvc_already_open() can't tell. And on
+   * Linux, claiming an interface the same file descriptor holds already succeeds. */
+  uvc_device_handle_t *open_devh;
+  DL_FOREACH(context->open_devices, open_devh) {
+    if (open_devh->dev->sys_dev == sys_dev) {
+      UVC_EXIT(UVC_ERROR_BUSY);
+      return UVC_ERROR_BUSY;
+    }
+  }
 
   uvc_device_t *dev = NULL;
   int err = libusb_wrap_sys_device(context->usb_ctx, sys_dev, &usb_devh);
@@ -295,6 +305,7 @@ uvc_error_t uvc_wrap(
   dev = calloc(1, sizeof(uvc_device_t));
   dev->ctx = context;
   dev->usb_dev = libusb_get_device(usb_devh);
+  dev->sys_dev = sys_dev;
 
   ret = uvc_open_internal(dev, usb_devh, devh);
   UVC_EXIT(ret);
@@ -307,7 +318,7 @@ uvc_error_t uvc_wrap(
  *
  * @param dev Device to open
  * @param[out] devh Handle on opened device
- * @return Error opening device or SUCCESS
+ * @return Error opening device or SUCCESS; UVC_ERROR_BUSY if the device is open already in its context
  */
 uvc_error_t uvc_open(
     uvc_device_t *dev,
@@ -316,6 +327,13 @@ uvc_error_t uvc_open(
   struct libusb_device_handle *usb_devh;
 
   UVC_ENTER();
+
+  /* On Linux, claiming the interfaces again fails with BUSY anyway. Elsewhere (Windows) libusb
+   * may share the first handle's interfaces, and both handles would drive the camera. */
+  if (uvc_already_open(dev->ctx, dev->usb_dev)) {
+    UVC_EXIT(UVC_ERROR_BUSY);
+    return UVC_ERROR_BUSY;
+  }
 
   ret = libusb_open(dev->usb_dev, &usb_devh);
   UVC_DEBUG("libusb_open() = %d", ret);
@@ -775,6 +793,7 @@ uvc_error_t uvc_get_device_list(
       uvc_dev->ctx = ctx;
       uvc_dev->ref = 0;
       uvc_dev->usb_dev = usb_dev;
+      uvc_dev->sys_dev = -1;
       uvc_ref_device(uvc_dev);
 
       num_uvc_devices++;

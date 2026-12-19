@@ -206,6 +206,8 @@ struct uvc_device {
   struct uvc_context *ctx;
   int ref;
   libusb_device *usb_dev;
+  /** The system device handle given to uvc_wrap(), or -1 */
+  int sys_dev;
 };
 
 typedef struct uvc_device_info {
