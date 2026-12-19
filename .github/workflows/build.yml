@@ -177,6 +177,94 @@ jobs:
             test -x build/example
             ctest --test-dir build --output-on-failure
 
+  # MSYS2's UCRT64 environment: GCC, winpthreads and MSYS2's libusb, the
+  # usual way to build libuvc on Windows.
+  build-mingw:
+    runs-on: windows-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [ Both, Shared, Static ]
+
+    name: windows (MinGW), ${{ matrix.target }}
+
+    defaults:
+      run:
+        shell: msys2 {0}
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-libusb
+            mingw-w64-ucrt-x86_64-libjpeg-turbo
+            mingw-w64-ucrt-x86_64-gtest
+
+      - name: Configure
+        run: |
+          # The unit tests need the static library.
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TARGET=${{ matrix.target }} \
+            -DLibUVC_STATIC=${{ matrix.target == 'Static' && 'ON' || 'OFF' }} \
+            -DBUILD_EXAMPLE=ON \
+            -DBUILD_TESTING=${{ matrix.target == 'Shared' && 'OFF' || 'ON' }} \
+            -DWARNINGS_AS_ERRORS=ON
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Check example was built
+        run: test -x build/example.exe
+
+      - name: Run tests
+        if: matrix.target != 'Shared'
+        run: ctest --test-dir build --output-on-failure
+
+  # Visual Studio, with libusb, libjpeg-turbo and pthreads4w from vcpkg.
+  build-msvc:
+    runs-on: windows-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [ Both, Shared, Static ]
+
+    name: windows (MSVC), ${{ matrix.target }}
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install dependencies
+        run: vcpkg install --triplet x64-windows libusb libjpeg-turbo pthreads gtest
+
+      - name: Configure
+        run: >-
+          cmake -B build
+          -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+          -DCMAKE_BUILD_TARGET=${{ matrix.target }}
+          -DLibUVC_STATIC=${{ matrix.target == 'Static' && 'ON' || 'OFF' }}
+          -DBUILD_EXAMPLE=ON
+          -DBUILD_TESTING=${{ matrix.target == 'Shared' && 'OFF' || 'ON' }}
+          -DWARNINGS_AS_ERRORS=ON
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      - name: Check example was built
+        run: Test-Path build/Release/example.exe
+
+      - name: Run tests
+        if: matrix.target != 'Shared'
+        run: ctest --test-dir build -C Release --output-on-failure
+
   # src/ctrl-gen.c and the control accessors in libuvc.h are generated from
   # standard-units.yaml by src/ctrl-gen.py. Regenerate them here so the
   # committed copies cannot drift from the generator or the YAML.
