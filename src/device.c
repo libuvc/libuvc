@@ -307,7 +307,7 @@ uvc_error_t uvc_wrap(
  *
  * @param dev Device to open
  * @param[out] devh Handle on opened device
- * @return Error opening device or SUCCESS
+ * @return Error opening device or SUCCESS; UVC_ERROR_BUSY if the device is open already in its context
  */
 uvc_error_t uvc_open(
     uvc_device_t *dev,
@@ -316,6 +316,13 @@ uvc_error_t uvc_open(
   struct libusb_device_handle *usb_devh;
 
   UVC_ENTER();
+
+  /* On Linux, claiming the interfaces again fails with BUSY anyway. Elsewhere (Windows) libusb
+   * may share the first handle's interfaces, and both handles would drive the camera. */
+  if (uvc_already_open(dev->ctx, dev->usb_dev)) {
+    UVC_EXIT(UVC_ERROR_BUSY);
+    return UVC_ERROR_BUSY;
+  }
 
   ret = libusb_open(dev->usb_dev, &usb_devh);
   UVC_DEBUG("libusb_open() = %d", ret);
