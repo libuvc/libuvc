@@ -71,7 +71,7 @@ set(SOURCES
   src/misc.c
 )
 
-find_package(LibUSB)
+find_package(LibUSB REQUIRED)
 
 if(DISABLE_JPEG)
   message(STATUS "libuvc will not support JPEG decoding.")
@@ -87,12 +87,11 @@ else()
   endif()
 endif()
 
-if(UNIX AND NOT APPLE)
-  set(CMAKE_THREAD_PREFER_PTHREAD TRUE)
-  set(THREADS_PREFER_PTHREAD_FLAG TRUE)
-  find_package(Threads REQUIRED)
-  set(threads Threads::Threads)
-endif()
+# libuvc uses pthreads everywhere: on Windows, MinGW's winpthreads (or pthreads4w with MSVC).
+set(CMAKE_THREAD_PREFER_PTHREAD TRUE)
+set(THREADS_PREFER_PTHREAD_FLAG TRUE)
+find_package(Threads REQUIRED)
+set(threads Threads::Threads)
 
 if(${CMAKE_BUILD_TARGET} MATCHES "Shared")
   set(BUILD_UVC_SHARED TRUE)
