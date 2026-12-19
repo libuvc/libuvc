@@ -667,4 +667,77 @@ TEST_F(DescriptorTest, VsMjpegFormatReportsFrameCount) {
   EXPECT_EQ(frames, 2);
 }
 
+/** Some cameras (e.g. 13d3:784b) put the class-specific VideoStreaming
+ * descriptors after the endpoint descriptor, so libusb hands them over as
+ * the endpoint's extra bytes and the interface's extra is empty. They must
+ * still be found. */
+TEST_F(DescriptorTest, VsDescriptorsAfterEndpointAreParsed) {
+  static const unsigned char extra[] = {
+    /* VS input header, bEndpointAddress 0x81 */
+    0x0e, 0x24, 0x01, 0x01, 0x00, 0x00, 0x81, 0x00,
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+    /* MJPEG format, bFormatIndex 1, 1 frame descriptor */
+    0x0b, 0x24, 0x06, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00,
+    /* MJPEG frame 1, 640x480, one discrete interval */
+    0x1e, 0x24, 0x07, 0x01, 0x00, 0x80, 0x02, 0xe0, 0x01,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x09, 0x00, 0x15, 0x16, 0x05, 0x00,
+    0x01, 0x15, 0x16, 0x05, 0x00
+  };
+  struct libusb_endpoint_descriptor endpoint{};
+
+  endpoint.bLength = LIBUSB_DT_ENDPOINT_SIZE;
+  endpoint.bDescriptorType = LIBUSB_DT_ENDPOINT;
+  endpoint.bEndpointAddress = 0x81;
+  endpoint.bmAttributes = LIBUSB_TRANSFER_TYPE_BULK;
+  endpoint.extra = extra;
+  endpoint.extra_length = sizeof(extra);
+
+  SetUpConfig(1);
+  tc_.altsettings[0].bNumEndpoints = 1;
+  tc_.altsettings[0].endpoint = &endpoint;
+
+  EXPECT_EQ(uvc_scan_streaming(&info_, 0), UVC_SUCCESS);
+  ASSERT_NE(info_.stream_ifs, nullptr);
+  EXPECT_EQ(info_.stream_ifs->bEndpointAddress, 0x81);
+  const uvc_format_desc_t *format = info_.stream_ifs->format_descs;
+  ASSERT_NE(format, nullptr);
+  EXPECT_EQ(format->bDescriptorSubtype, UVC_VS_FORMAT_MJPEG);
+  ASSERT_NE(format->frame_descs, nullptr);
+  EXPECT_EQ(format->frame_descs->wWidth, 640);
+  EXPECT_EQ(format->frame_descs->wHeight, 480);
+}
+
+/** An interface with endpoints but no class-specific bytes anywhere still
+ * scans cleanly, to an empty format list. */
+TEST_F(DescriptorTest, ScanStreamingEndpointWithoutExtraIsSafe) {
+  struct libusb_endpoint_descriptor endpoint{};
+
+  endpoint.bLength = LIBUSB_DT_ENDPOINT_SIZE;
+  endpoint.bDescriptorType = LIBUSB_DT_ENDPOINT;
+  endpoint.bEndpointAddress = 0x81;
+
+  SetUpConfig(1);
+  tc_.altsettings[0].bNumEndpoints = 1;
+  tc_.altsettings[0].endpoint = &endpoint;
+
+  EXPECT_EQ(uvc_scan_streaming(&info_, 0), UVC_SUCCESS);
+  ASSERT_NE(info_.stream_ifs, nullptr);
+  EXPECT_EQ(info_.stream_ifs->format_descs, nullptr);
+}
+
+/** libusb before 1.0.30 leaves bNumEndpoints set but the endpoint array NULL
+ * when the descriptors are cut short before the endpoint. The interface's
+ * extra is empty in that case too, so the scan must not look for it in the
+ * endpoints. */
+TEST_F(DescriptorTest, ScanStreamingNullEndpointArrayIsSafe) {
+  SetUpConfig(1);
+  tc_.altsettings[0].bNumEndpoints = 1;
+  tc_.altsettings[0].endpoint = nullptr;
+
+  EXPECT_EQ(uvc_scan_streaming(&info_, 0), UVC_SUCCESS);
+  ASSERT_NE(info_.stream_ifs, nullptr);
+  EXPECT_EQ(info_.stream_ifs->format_descs, nullptr);
+}
+
 }  // namespace
