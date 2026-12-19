@@ -194,7 +194,7 @@ bool WritesPastFrame(uvc_error_t (*fn)(uvc_frame_t *, uvc_frame_t *),
                      const std::vector<uint8_t> &jpeg,
                      uint32_t declared_w, uint32_t declared_h,
                      int bpp, uvc_error_t *ret_out) {
-  constexpr uint8_t kCanary = 0xA5;
+  static constexpr uint8_t kCanary = 0xA5; // static: the lambda below uses it uncaptured
   const size_t frame_bytes = size_t(declared_w) * declared_h * bpp;
   /* Generous tail: a mismatched JPEG can overrun by far more than one frame. */
   const size_t tail = 1048576;

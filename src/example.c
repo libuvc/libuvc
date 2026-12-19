@@ -1,6 +1,11 @@
 #include "libuvc/libuvc.h"
 #include <stdio.h>
+#ifdef _WIN32
+#include <windows.h>
+#define sleep(s) Sleep((s) * 1000)
+#else
 #include <unistd.h>
+#endif
 
 /* This callback function runs once per frame. Use it to perform any
  * quick processing you need, or have it put the frame into your application's

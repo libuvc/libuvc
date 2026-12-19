@@ -181,7 +181,7 @@ uvc_error_t uvc_get_power_mode(uvc_device_handle_t *devh, enum uvc_device_power_
  * spec requires.
  */
 uvc_error_t uvc_set_power_mode(uvc_device_handle_t *devh, enum uvc_device_power_mode mode) {
-  uint8_t mode_char = mode & UVC_VC_VIDEO_POWER_MODE_MASK;
+  uint8_t mode_char = (uint8_t)mode & UVC_VC_VIDEO_POWER_MODE_MASK;
   uvc_error_t ret;
 
   ret = libusb_control_transfer(
