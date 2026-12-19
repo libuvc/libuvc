@@ -2,48 +2,43 @@
 FindLibUSB
 -----------
 
-Searching libusb-1.0 library and creating imported 
+Searching libusb-1.0 library and creating imported
 target LibUSB::LibUSB
+
+pkg-config gives the hints when it is there; without it (Visual Studio),
+set CMAKE_PREFIX_PATH, or LibUSB_INCLUDE_DIR and LibUSB_LIBRARY, to the
+libusb headers and import library.
 
 #]==============================================]
 
-# TODO Append parts for Version compasion and REQUIRED support
-
-if (MSVC OR MINGW)
-    return()
-endif()
-
 if (NOT TARGET LibUSB::LibUSB)
-  find_package(PkgConfig)
-  pkg_check_modules(LibUSB REQUIRED
-    libusb-1.0
+  find_package(PkgConfig QUIET)
+  if(PKG_CONFIG_FOUND)
+    pkg_check_modules(PC_LibUSB QUIET libusb-1.0)
+  endif()
+
+  find_path(LibUSB_INCLUDE_DIR
+    NAMES libusb.h
+    HINTS ${PC_LibUSB_INCLUDE_DIRS}
+    PATH_SUFFIXES libusb-1.0
+  )
+  find_library(LibUSB_LIBRARY
+    NAMES ${PC_LibUSB_LIBRARIES} usb-1.0 libusb-1.0
+    HINTS ${PC_LibUSB_LIBDIR} ${PC_LibUSB_LIBRARY_DIRS}
+  )
+
+  include(FindPackageHandleStandardArgs)
+  find_package_handle_standard_args(LibUSB
+    REQUIRED_VARS LibUSB_LIBRARY LibUSB_INCLUDE_DIR
+    VERSION_VAR PC_LibUSB_VERSION
   )
 
   if(LibUSB_FOUND)
-    message(STATUS "libusb-1.0 found using pkgconfig")
-
-    add_library(LibUSB::LibUSB
-      UNKNOWN IMPORTED
+    add_library(LibUSB::LibUSB UNKNOWN IMPORTED)
+    set_target_properties(LibUSB::LibUSB PROPERTIES
+      INTERFACE_INCLUDE_DIRECTORIES "${LibUSB_INCLUDE_DIR}"
+      IMPORTED_LINK_INTERFACE_LANGUAGES "C"
+      IMPORTED_LOCATION "${LibUSB_LIBRARY}"
     )
-    if (DEFINED LibUSB_INCLUDE_DIRS AND NOT LibUSB_INCLUDE_DIRS STREQUAL "")
-      set_target_properties(LibUSB::LibUSB PROPERTIES
-        INTERFACE_INCLUDE_DIRECTORIES ${LibUSB_INCLUDE_DIRS}
-      )
-    endif()
-
-    if(LibUSB_LIBRARIES)
-      find_library(LibUSB_LIBRARY
-        NAMES ${LibUSB_LIBRARIES}
-        PATHS ${LibUSB_LIBDIR} ${LibUSB_LIBRARY_DIRS}
-      )
-      if(LibUSB_LIBRARY)
-        set_target_properties(LibUSB::LibUSB PROPERTIES
-          IMPORTED_LINK_INTERFACE_LANGUAGES "C"
-          IMPORTED_LOCATION ${LibUSB_LIBRARY}
-        )
-      else()
-        message(WARNING "Could not found libusb-1.0 library file")
-      endif()
-    endif()
   endif()
 endif()
