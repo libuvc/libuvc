@@ -87,11 +87,17 @@ else()
   endif()
 endif()
 
-# libuvc uses pthreads everywhere: on Windows, MinGW's winpthreads (or pthreads4w with MSVC).
-set(CMAKE_THREAD_PREFER_PTHREAD TRUE)
-set(THREADS_PREFER_PTHREAD_FLAG TRUE)
-find_package(Threads REQUIRED)
-set(threads Threads::Threads)
+# libuvc uses pthreads everywhere: on Windows, MinGW's winpthreads, or pthreads4w with
+# Visual Studio (vcpkg's "pthreads").
+if(MSVC)
+  find_package(PThreads4W REQUIRED)
+  set(threads PThreads4W::PThreads4W)
+else()
+  set(CMAKE_THREAD_PREFER_PTHREAD TRUE)
+  set(THREADS_PREFER_PTHREAD_FLAG TRUE)
+  find_package(Threads REQUIRED)
+  set(threads Threads::Threads)
+endif()
 
 if(${CMAKE_BUILD_TARGET} MATCHES "Shared")
   set(BUILD_UVC_SHARED TRUE)
@@ -111,6 +117,9 @@ if(BUILD_UVC_SHARED)
     SOVERSION ${libuvc_VERSION_MAJOR}
     # Exported name of target within namespace LibUVC
     EXPORT_NAME UVCShared
+    # The sources mark no exports: a Windows DLL exports every function then, as on
+    # other platforms.
+    WINDOWS_EXPORT_ALL_SYMBOLS ON
   )
   list(APPEND UVC_TARGETS uvc)
   if(NOT LibUVC_STATIC)  
@@ -128,6 +137,10 @@ if(BUILD_UVC_STATIC)
     # Exported name of target within namespace LibUVC
     EXPORT_NAME UVCStatic
   )
+  if(MSVC AND BUILD_UVC_SHARED)
+    # The DLL's import library is uvc.lib already.
+    set_target_properties(uvc_static PROPERTIES OUTPUT_NAME uvc_static)
+  endif()
   list(APPEND UVC_TARGETS uvc_static)
   add_library(LibUVC::UVCStatic ALIAS uvc_static)
   if(LibUVC_STATIC)
@@ -193,11 +206,10 @@ endforeach()
 
 if(BUILD_EXAMPLE)
   add_executable(example src/example.c)
-  find_package(Threads)
   target_link_libraries(example
     PRIVATE
       LibUVC::UVC
-      Threads::Threads
+      ${threads}
   )
 endif()
 

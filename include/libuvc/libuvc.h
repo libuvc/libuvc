@@ -7,7 +7,17 @@ extern "C" {
 
 #include <stdio.h> // FILE
 #include <stdint.h>
+#ifdef _MSC_VER
+/* struct timeval: from winsock.h, which windows.h includes (as libusb.h does) unless
+ * WIN32_LEAN_AND_MEAN. struct timespec: time.h. */
+#include <windows.h>
+#ifdef WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#endif
+#include <time.h>
+#else
 #include <sys/time.h>
+#endif
 #include <libuvc/libuvc_config.h>
 
 struct libusb_context;
