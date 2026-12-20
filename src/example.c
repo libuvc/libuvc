@@ -86,7 +86,7 @@ void cb(uvc_frame_t *frame, void *ptr) {
   uvc_free_frame(bgr);
 }
 
-int main(int argc, char **argv) {
+int main(void) {
   uvc_context_t *ctx;
   uvc_device_t *dev;
   uvc_device_handle_t *devh;

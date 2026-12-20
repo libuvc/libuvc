@@ -70,7 +70,7 @@ void cb(uvc_frame_t *frame, void *ptr) {
   uvc_free_frame(bgr);
 }
 
-int main(int argc, char **argv) {
+int main() {
   uvc_context_t *ctx;
   uvc_error_t res;
   uvc_device_t *dev;
