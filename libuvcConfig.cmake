@@ -13,7 +13,11 @@ endif()
 find_package(JpegPkg ${extraArgs})
 find_package(LibUSB ${extraArgs})
 # The static library links them.
-find_package(Threads ${extraArgs})
+if(MSVC)
+  find_package(PThreads4W ${extraArgs})
+else()
+  find_package(Threads ${extraArgs})
+endif()
 include("${CMAKE_CURRENT_LIST_DIR}/libuvcTargets.cmake")
 
 set(libuvc_FOUND TRUE)
