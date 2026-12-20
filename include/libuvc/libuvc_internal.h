@@ -201,6 +201,9 @@ struct uvc_device {
   struct uvc_context *ctx;
   int ref;
   libusb_device *usb_dev;
+  /** bInterfaceNumber of the VideoControl interface (video function) this
+   * device stands for, or -1 for the first one */
+  int ctrl_if;
 };
 
 typedef struct uvc_device_info {
