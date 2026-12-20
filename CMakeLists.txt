@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 project(libuvc
-  VERSION 0.0.9
+  VERSION 0.0.10
   LANGUAGES C
 )
 
