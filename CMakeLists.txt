@@ -39,7 +39,7 @@ set(LIBUVC_PACKETS_PER_TRANSFER_MAX "" CACHE STRING
 # Applied to every target defined below, including the example and test
 # programs. Kept off for MSVC, which does not understand these flags.
 if(ENABLE_WARNINGS AND NOT MSVC)
-  add_compile_options(-Wall)
+  add_compile_options(-Wall -Wextra)
 endif()
 if(WARNINGS_AS_ERRORS)
   if(MSVC)

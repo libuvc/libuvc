@@ -897,6 +897,7 @@ const uvc_input_terminal_t *uvc_get_input_terminals(uvc_device_handle_t *devh) {
  * @param devh Device handle to an open UVC device
  */
 const uvc_output_terminal_t *uvc_get_output_terminals(uvc_device_handle_t *devh) {
+  (void) devh;
   return NULL; /* @todo */
 }
 
@@ -1886,6 +1887,7 @@ uvc_error_t uvc_parse_vs(
   uvc_error_t ret;
   int descriptor_subtype;
 
+  (void) info;
   UVC_ENTER();
 
   ret = UVC_SUCCESS;

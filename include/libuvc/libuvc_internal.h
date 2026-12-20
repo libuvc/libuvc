@@ -64,10 +64,10 @@
 #define UVC_EXIT_VOID() fprintf(stderr, "[%s:%d] end %s\n", basename(__FILE__), __LINE__, __FUNCTION__)
 #endif
 #else
-#define UVC_DEBUG(format, ...)
-#define UVC_ENTER()
-#define UVC_EXIT_VOID()
-#define UVC_EXIT(code)
+#define UVC_DEBUG(format, ...) do {} while (0)
+#define UVC_ENTER() do {} while (0)
+#define UVC_EXIT_VOID() do {} while (0)
+#define UVC_EXIT(code) do {} while (0)
 #endif
 
 /* http://stackoverflow.com/questions/19452971/array-size-macro-that-rejects-pointers */

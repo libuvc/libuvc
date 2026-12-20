@@ -91,13 +91,13 @@ struct format_table_entry *_get_format_entry(enum uvc_frame_format format) {
     case _fmt: { \
     static enum uvc_frame_format _fmt##_children[] = __VA_ARGS__; \
     static struct format_table_entry _fmt##_entry = { \
-      _fmt, 1, {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}, _num, _fmt##_children }; \
+      _fmt, 1, {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}, _num, _fmt##_children, NULL }; \
     return &_fmt##_entry; }
 
   #define FMT(_fmt, ...) \
     case _fmt: { \
     static struct format_table_entry _fmt##_entry = { \
-      _fmt, 0, __VA_ARGS__, 0, NULL }; \
+      _fmt, 0, __VA_ARGS__, 0, NULL, NULL }; \
     return &_fmt##_entry; }
 
   /* Format also known under an alternative GUID. Both GUIDs are wrapped in
@@ -566,7 +566,7 @@ uvc_error_t uvc_get_stream_ctrl_format_size(
           /* A range of intervals, of which fps 0 takes the first, as above:
            * the shortest. */
           uint32_t interval_100ns =
-              fps ? 10000000 / fps : frame->dwMinFrameInterval;
+              fps ? (uint32_t) (10000000 / fps) : frame->dwMinFrameInterval;
           uint32_t interval_offset = interval_100ns - frame->dwMinFrameInterval;
 
           /* A zero step, from a broken descriptor, allows the whole range
@@ -1168,6 +1168,7 @@ uvc_error_t uvc_stream_start(
   struct libusb_transfer *transfer;
   int transfer_id;
 
+  (void) flags; /* reserved */
   ctrl = &strmh->cur_ctrl;
 
   UVC_ENTER();
