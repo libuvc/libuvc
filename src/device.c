@@ -293,22 +293,25 @@ int uvc_get_control_interface(uvc_device_t *dev) {
 static uvc_error_t uvc_open_internal(uvc_device_t *dev, struct libusb_device_handle *usb_devh, uvc_device_handle_t **devh);
 
 #if LIBUSB_API_VERSION >= 0x01000107
-/** @brief Wrap a platform-specific system device handle and obtain a UVC device handle.
- * The handle allows you to use libusb to perform I/O on the device in question.
+/** @brief Wrap a platform-specific system device handle and open one of its video functions.
  *
- * On Linux, the system device handle must be a valid file descriptor opened on the device node.
- *
- * The system device handle must remain open until uvc_close() is called. The system device handle will not be closed by uvc_close().
+ * Like uvc_wrap(), for a device with several video functions (e.g. the two
+ * cameras of a stereo camera): opens the one whose VideoControl interface is
+ * ctrl_if.
  * @ingroup device
  *
  * @param sys_dev the platform-specific system device handle
  * @param context UVC context to prepare the device
+ * @param ctrl_if bInterfaceNumber of the function's VideoControl interface
+ *   (see uvc_get_control_interface()), or -1 for the first function
  * @param[out] devh Handle on opened device
- * @return Error opening device or SUCCESS
+ * @return Error opening device or SUCCESS; UVC_ERROR_INVALID_DEVICE if
+ *   ctrl_if is not a VideoControl interface of the device
  */
-uvc_error_t uvc_wrap(
+uvc_error_t uvc_wrap_function(
     int sys_dev,
     uvc_context_t *context,
+    int ctrl_if,
     uvc_device_handle_t **devh) {
   uvc_error_t ret;
   struct libusb_device_handle *usb_devh;
@@ -326,11 +329,33 @@ uvc_error_t uvc_wrap(
   dev = calloc(1, sizeof(uvc_device_t));
   dev->ctx = context;
   dev->usb_dev = libusb_get_device(usb_devh);
-  dev->ctrl_if = -1;
+  dev->ctrl_if = ctrl_if < 0 ? -1 : ctrl_if;
 
   ret = uvc_open_internal(dev, usb_devh, devh);
   UVC_EXIT(ret);
   return ret;
+}
+
+/** @brief Wrap a platform-specific system device handle and obtain a UVC device handle.
+ * The handle allows you to use libusb to perform I/O on the device in question.
+ *
+ * On Linux, the system device handle must be a valid file descriptor opened on the device node.
+ *
+ * The system device handle must remain open until uvc_close() is called. The system device handle will not be closed by uvc_close().
+ *
+ * Opens the device's first video function: see uvc_wrap_function() for the others.
+ * @ingroup device
+ *
+ * @param sys_dev the platform-specific system device handle
+ * @param context UVC context to prepare the device
+ * @param[out] devh Handle on opened device
+ * @return Error opening device or SUCCESS
+ */
+uvc_error_t uvc_wrap(
+    int sys_dev,
+    uvc_context_t *context,
+    uvc_device_handle_t **devh) {
+  return uvc_wrap_function(sys_dev, context, -1, devh);
 }
 #endif
 

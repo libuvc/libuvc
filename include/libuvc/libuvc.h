@@ -587,6 +587,11 @@ uvc_error_t uvc_wrap(
     int sys_dev,
     uvc_context_t *context,
     uvc_device_handle_t **devh);
+uvc_error_t uvc_wrap_function(
+    int sys_dev,
+    uvc_context_t *context,
+    int ctrl_if,
+    uvc_device_handle_t **devh);
 #endif
 
 uvc_error_t uvc_open(
