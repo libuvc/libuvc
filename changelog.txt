@@ -1,3 +1,86 @@
+Changes in 0.0.10 (2026-12-20)
+----------------
+
+Behaviour changes:
+  - The device power mode now uses the values from the UVC spec #347
+    - UVC_VC_VIDEO_POWER_MODE_FULL and UVC_VC_VIDEO_POWER_MODE_DEVICE_DEPENDENT
+      were 0x0b and 0x1b, which match no mode in the spec, so
+      uvc_set_power_mode() requested a reserved mode and a device that checks
+      it stalled the request. They are now 0 and 1. uvc_get_power_mode() now
+      masks off the read-only flags in the upper four bits, which used to
+      keep it from matching either value.
+    - uvc_get_power_mode() is deprecated in favour of the new
+      uvc_get_power_mode_bitmap().
+  - The typed control getters and setters (uvc_get_brightness() and the rest
+    of ctrl-gen.c) return UVC_ERROR_IO when the device transfers fewer bytes
+    than the control's length, instead of the byte count, which callers
+    checking for a negative value took as success. So do
+    uvc_get_ctrl_len(), uvc_set_power_mode() and uvc_get_power_mode() #347
+    #368
+  - The typed controls return UVC_ERROR_NOT_SUPPORTED when the camera has
+    no unit of the kind they address, instead of dereferencing NULL (#85)
+    #368
+  - libuvc now requires CMake 3.21 #334
+    - So that a parent project can set LIBUVC_NUM_TRANSFER_BUFS and
+      LIBUVC_PACKETS_PER_TRANSFER_MAX with plain variables, which CMake
+      before 3.21 ignored on the first configure.
+
+New features:
+  - uvc_get_power_mode_bitmap(), which also returns the read-only power
+    flags: whether the vendor-dependent mode is supported, and the power
+    source #347
+  - Accept "Y8  " as an alternative GUID for GRAY8, as Linux's uvcvideo does
+    (#229) #353
+  - uvc_any2bgr() decodes MJPEG, as uvc_any2rgb() already did #351
+  - uvc_frame_t.source is set to the device handle that produced the frame;
+    it was always NULL (#268) #352
+  - Open UVC 1.5 cameras that have an encoding unit; the unit itself is
+    skipped, and its controls are not exposed yet (#359) #358
+  - Find the VideoStreaming descriptors of cameras that place them after the
+    streaming endpoint #371
+  - bNumFrameDescriptors is set for uncompressed and MJPEG formats; it was
+    always 0 (#195) #355
+  - UVC_STATUS_ATTRIBUTE_MIN_CHANGE and UVC_STATUS_ATTRIBUTE_MAX_CHANGE from
+    UVC 1.5; reserved bAttribute values are reported as
+    UVC_STATUS_ATTRIBUTE_UNKNOWN #346
+  - New LIBUVC_INSTALL cmake option, to leave out the install rules when
+    libuvc is built as part of another project #334
+
+Bug fixes:
+  - Streaming never delivers a frame after the last device on a
+    libuvc-owned context is closed and a device is opened again (#227) #370
+  - Division by zero in uvc_stream_start() when the negotiated payload size
+    or an endpoint's wMaxPacketSize is 0 (#193) #340
+  - Division by zero in uvc_get_stream_ctrl_format_size() with fps 0 or a
+    zero dwFrameIntervalStep on a frame interval range #336
+  - Out-of-bounds read in the frame-based frame descriptor parser, whose
+    size checks were four bytes short #356
+  - A discrete frame interval of 0 hid every interval listed after it; it is
+    now mapped to 1, as Linux's uvcvideo does (#364) #367
+  - MJPEG formats always reported bmFlags as 0 #355
+  - An all-zero format GUID matched the ANY, UNCOMPRESSED and COMPRESSED
+    format groups, so libuvc tried to negotiate a format it does not
+    know #354
+  - Use-after-free in uvc_exit() when a device is still open (#360) #363
+  - Crash in uvc_print_diag() when the device descriptor cannot be read
+    (#338) #341
+  - One-byte out-of-bounds read when logging a short streaming error status
+    packet #346
+  - Memory leaks:
+    - in uvc_find_devices() when no device matches (#165) #339
+    - in uvc_get_device_list(), for each device whose device descriptor
+      cannot be read (#342) #345
+    - in uvc_free_frame(), of a zero-size frame buffer; converting frames
+      from a device with a 0x0 frame size leaked once per frame (#361) #366
+  - Spurious "libusb-1.0 could not be found" CMake warning when the parent
+    project already provides LibUSB::LibUSB #334
+
+Miscellaneous improvements:
+  - An Android example app, built in CI, which also covers using libuvc as
+    a CMake subproject #334
+  - README lists the examples #349
+  - Descriptor dumps of four more cameras #350
+
 Changes in 0.0.9 (2026-10-29)
 ----------------
 
