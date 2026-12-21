@@ -65,6 +65,24 @@ int gettimeofday(struct timeval *tv, struct timezone *tz)
     }
     return 0;
 }
+
+#ifndef CLOCK_MONOTONIC
+/* The C runtime has no clock_gettime (pthreads4w's pthread.h may have it). */
+#define CLOCK_REALTIME 0
+#define CLOCK_MONOTONIC 1
+static int uvc_clock_gettime(int clock_id, struct timespec *ts) {
+  if (clock_id == CLOCK_MONOTONIC) {
+    LARGE_INTEGER freq, count;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&count);
+    ts->tv_sec = (time_t)(count.QuadPart / freq.QuadPart);
+    ts->tv_nsec = (long)((count.QuadPart % freq.QuadPart) * 1000000000 / freq.QuadPart);
+    return 0;
+  }
+  return timespec_get(ts, TIME_UTC) == TIME_UTC ? 0 : -1;
+}
+#define clock_gettime uvc_clock_gettime
+#endif
 #endif // _MSC_VER
 uvc_frame_desc_t *uvc_find_frame_desc_stream(uvc_stream_handle_t *strmh,
     uint16_t format_id, uint16_t frame_id);
