@@ -1991,18 +1991,30 @@ void uvc_free_devh(uvc_device_handle_t *devh) {
  *
  * @ingroup device
  *
- * Ends any stream that's in progress.
+ * Closes all streams, then tries to release every interface still claimed
+ * by libuvc, including those claimed during negotiation, and reattach kernel
+ * drivers where supported. Errors do not prevent the device from closing.
  *
- * The device handle and frame structures will be invalidated.
+ * The device handle, its underlying libusb handle and stream-owned frames
+ * become invalid. A system handle supplied to uvc_wrap() remains open.
+ *
+ * @param devh Open UVC device handle to close
  */
 void uvc_close(uvc_device_handle_t *devh) {
   UVC_ENTER();
   uvc_context_t *ctx = devh->dev->ctx;
+  int control = devh->info->ctrl_if.bInterfaceNumber;
 
   if (devh->streams)
     uvc_stop_streaming(devh);
 
-  uvc_release_if(devh, devh->info->ctrl_if.bInterfaceNumber);
+  /* Linux uvcvideo claims the streaming interfaces when it probes
+   * VideoControl, so they must be free before we hand control back. */
+  for (int i = 0; i < 32; ++i) {
+    if (i != control && (devh->claimed & (1u << i)))
+      uvc_release_if(devh, i);
+  }
+  uvc_release_if(devh, control);
 
   /* If we are managing the libusb context and this is the last open device,
    * then we need to cancel the handler thread. When we call libusb_close,
