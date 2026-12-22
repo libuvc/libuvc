@@ -518,6 +518,10 @@ uvc_frame_desc_t *uvc_find_frame_desc(uvc_device_handle_t *devh,
  * @param[in] height Desired frame height
  * @param[in] fps Frame rate, frames per second, or 0 for the highest rate
  *                the camera offers (the first it lists)
+ * @return UVC_ERROR_INVALID_PARAM if fps is negative, UVC_ERROR_INVALID_MODE
+ *         if the camera has no such mode, or the error of negotiating with the
+ *         camera. If a streaming interface with that frame size could not be
+ *         claimed, and no other one has the mode, the error of claiming it.
  */
 uvc_error_t uvc_get_stream_ctrl_format_size(
     uvc_device_handle_t *devh,
@@ -526,6 +530,11 @@ uvc_error_t uvc_get_stream_ctrl_format_size(
     int width, int height,
     int fps) {
   uvc_streaming_interface_t *stream_if;
+  uvc_error_t ret, claim_error = UVC_SUCCESS;
+
+  /* Converted to an interval, it would wrap to a very long one. */
+  if (fps < 0)
+    return UVC_ERROR_INVALID_PARAM;
 
   /* find a matching frame descriptor and interval */
   DL_FOREACH(devh->info->stream_ifs, stream_if) {
@@ -545,8 +554,14 @@ uvc_error_t uvc_get_stream_ctrl_format_size(
 
         ctrl->bInterfaceNumber = stream_if->bInterfaceNumber;
         UVC_DEBUG("claiming streaming interface %d", stream_if->bInterfaceNumber );
-        uvc_claim_if(devh, ctrl->bInterfaceNumber);
-        /* get the max values */
+        ret = uvc_claim_if(devh, ctrl->bInterfaceNumber);
+        if (ret != UVC_SUCCESS) {
+          /* Another interface may have the mode, too. */
+          if (claim_error == UVC_SUCCESS)
+            claim_error = ret;
+          continue;
+        }
+        /* get the max values, which not every camera answers */
         uvc_query_stream_ctrl( devh, ctrl, 1, UVC_GET_MAX);
 
         if (frame->intervals) {
@@ -588,7 +603,7 @@ uvc_error_t uvc_get_stream_ctrl_format_size(
     }
   }
 
-  return UVC_ERROR_INVALID_MODE;
+  return claim_error != UVC_SUCCESS ? claim_error : UVC_ERROR_INVALID_MODE;
 
 found:
   return uvc_probe_stream_ctrl(devh, ctrl);
@@ -666,9 +681,17 @@ uvc_error_t uvc_probe_stream_ctrl(
     uvc_device_handle_t *devh,
     uvc_stream_ctrl_t *ctrl) {
   uvc_stream_ctrl_t required_ctrl = *ctrl;
+  uvc_error_t ret;
 
-  uvc_query_stream_ctrl( devh, ctrl, 1, UVC_SET_CUR );
-  uvc_query_stream_ctrl( devh, ctrl, 1, UVC_GET_CUR );
+  /* On failure ctrl still holds the request, which would pass for the
+   * camera's agreement below. */
+  ret = uvc_query_stream_ctrl( devh, ctrl, 1, UVC_SET_CUR );
+  if (ret != UVC_SUCCESS)
+    return ret;
+
+  ret = uvc_query_stream_ctrl( devh, ctrl, 1, UVC_GET_CUR );
+  if (ret != UVC_SUCCESS)
+    return ret;
 
   if(!_uvc_stream_params_negotiated(&required_ctrl, ctrl)) {
     UVC_DEBUG("Unable to negotiate streaming format");
