@@ -287,6 +287,11 @@ struct uvc_stream_handle {
   /* raw metadata buffer if available */
   uint8_t *meta_outbuf, *meta_holdbuf;
   size_t meta_got_bytes, meta_hold_bytes;
+
+  /** Part of the picture being received was lost or bad: don't publish it */
+  uint8_t frame_had_errors;
+  /** Something was lost since the last payload that arrived */
+  uint8_t payload_lost;
 };
 
 /** Handle on an open UVC device

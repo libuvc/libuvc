@@ -708,10 +708,31 @@ uvc_error_t uvc_probe_still_ctrl(
 }
 
 /** @internal
+ * @brief Forget the picture being received, to start the next one
+ */
+static void _uvc_reset_working_buffer(uvc_stream_handle_t *strmh) {
+  strmh->got_bytes = 0;
+  strmh->meta_got_bytes = 0;
+  strmh->last_scr = 0;
+  strmh->pts = 0;
+  strmh->frame_had_errors = 0;
+}
+
+/** @internal
  * @brief Swap the working buffer with the presented buffer and notify consumers
+ *
+ * A picture that had errors is dropped instead: the presented buffer keeps the
+ * last good one, and the gap shows in the sequence numbers.
  */
 void _uvc_swap_buffers(uvc_stream_handle_t *strmh) {
   uint8_t *tmp_buf;
+
+  if (strmh->frame_had_errors) {
+    UVC_DEBUG("dropping damaged picture %u", strmh->seq);
+    strmh->seq++;
+    _uvc_reset_working_buffer(strmh);
+    return;
+  }
 
   pthread_mutex_lock(&strmh->cb_mutex);
 
@@ -736,10 +757,7 @@ void _uvc_swap_buffers(uvc_stream_handle_t *strmh) {
   pthread_mutex_unlock(&strmh->cb_mutex);
 
   strmh->seq++;
-  strmh->got_bytes = 0;
-  strmh->meta_got_bytes = 0;
-  strmh->last_scr = 0;
-  strmh->pts = 0;
+  _uvc_reset_working_buffer(strmh);
 }
 
 /** @internal
@@ -756,6 +774,7 @@ void _uvc_process_payload(uvc_stream_handle_t *strmh, uint8_t *payload, size_t p
   size_t header_len;
   uint8_t header_info;
   size_t data_len;
+  uint8_t payload_lost;
 
   /* magic numbers for identifying header packets from some iSight cameras */
   static uint8_t isight_tag[] = {
@@ -786,6 +805,7 @@ void _uvc_process_payload(uvc_stream_handle_t *strmh, uint8_t *payload, size_t p
 
     if (header_len > payload_len) {
       UVC_DEBUG("bogus packet: actual_len=%zd, header_len=%zd\n", payload_len, header_len);
+      strmh->payload_lost = 1;
       return;
     }
 
@@ -795,6 +815,11 @@ void _uvc_process_payload(uvc_stream_handle_t *strmh, uint8_t *payload, size_t p
       data_len = payload_len - header_len;
   }
 
+  /* What was lost before this payload may belong to the current picture */
+  payload_lost = strmh->payload_lost;
+  strmh->payload_lost = 0;
+  strmh->frame_had_errors |= payload_lost;
+
   if (header_len < 2) {
     header_info = 0;
   } else {
@@ -803,19 +828,24 @@ void _uvc_process_payload(uvc_stream_handle_t *strmh, uint8_t *payload, size_t p
 
     header_info = payload[1];
 
-    if (header_info & UVC_STREAM_ERR) {
-      UVC_DEBUG("bad packet: error bit set");
-      return;
-    }
-
-    if (strmh->fid != (header_info & UVC_STREAM_FID) && strmh->got_bytes != 0) {
-      /* The frame ID bit was flipped, but we have image data sitting
-         around from prior transfers. This means the camera didn't send
-         an EOF for the last transfer of the previous frame. */
-      _uvc_swap_buffers(strmh);
+    if (strmh->fid != (header_info & UVC_STREAM_FID)) {
+      if (strmh->got_bytes != 0) {
+        /* The frame ID bit was flipped, but we have image data sitting
+           around from prior transfers. This means the camera didn't send
+           an EOF for the last transfer of the previous frame. */
+        _uvc_swap_buffers(strmh);
+      }
+      /* ... or to the start of the picture that begins here */
+      strmh->frame_had_errors = payload_lost;
     }
 
     strmh->fid = (uint8_t) (header_info & UVC_STREAM_FID);
+
+    if (header_info & UVC_STREAM_ERR) {
+      UVC_DEBUG("bad packet: error bit set");
+      strmh->frame_had_errors = 1;
+      return;
+    }
 
     /* The PTS and SCR fields are announced by the flags byte but their
        presence is not implied by it: bLength has to actually cover them.
@@ -824,6 +854,7 @@ void _uvc_process_payload(uvc_stream_handle_t *strmh, uint8_t *payload, size_t p
     if (header_info & UVC_STREAM_PTS) {
       if (header_len < variable_offset + 4) {
         UVC_DEBUG("bogus packet: PTS flag set but header_len=%zd", header_len);
+        strmh->frame_had_errors = 1;
         return;
       }
       strmh->pts = DW_TO_UINT32(payload + variable_offset);
@@ -834,6 +865,7 @@ void _uvc_process_payload(uvc_stream_handle_t *strmh, uint8_t *payload, size_t p
       /** @todo read the SOF token counter */
       if (header_len < variable_offset + 6) {
         UVC_DEBUG("bogus packet: SCR flag set but header_len=%zd", header_len);
+        strmh->frame_had_errors = 1;
         return;
       }
       strmh->last_scr = DW_TO_UINT32(payload + variable_offset);
@@ -885,6 +917,14 @@ void LIBUSB_CALL _uvc_stream_callback(struct libusb_transfer *transfer) {
 
   int resubmit = 1;
 
+  /* A transfer that failed takes its payloads with it. A bulk transfer that
+   * times out empty lost nothing: the camera had no picture to send. */
+  if (transfer->status != LIBUSB_TRANSFER_COMPLETED &&
+      !(transfer->status == LIBUSB_TRANSFER_TIMED_OUT &&
+        transfer->type != LIBUSB_TRANSFER_TYPE_ISOCHRONOUS &&
+        transfer->actual_length == 0))
+    strmh->payload_lost = 1;
+
   switch (transfer->status) {
   case LIBUSB_TRANSFER_COMPLETED:
     if (transfer->type != LIBUSB_TRANSFER_TYPE_ISOCHRONOUS) {
@@ -902,6 +942,7 @@ void LIBUSB_CALL _uvc_stream_callback(struct libusb_transfer *transfer) {
 
         if (pkt->status != 0) {
           UVC_DEBUG("bad packet (isochronous transfer); pkt_id=%d status: %s(%d), actual_length=%d", packet_id, libusb_error_name(pkt->status), pkt->status, pkt->actual_length);
+          strmh->payload_lost = 1;
           continue;
         }
 
@@ -1615,6 +1656,11 @@ uvc_error_t uvc_stream_stop(uvc_stream_handle_t *strmh) {
       break;
     pthread_cond_wait(&strmh->cb_cond, &strmh->cb_mutex);
   } while(1);
+
+  /* If the stream is started again, it must not go on with this picture */
+  _uvc_reset_working_buffer(strmh);
+  strmh->payload_lost = 0;
+
   // Kick the user thread awake
   pthread_cond_broadcast(&strmh->cb_cond);
   pthread_mutex_unlock(&strmh->cb_mutex);
