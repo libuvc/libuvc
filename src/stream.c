@@ -613,8 +613,9 @@ uvc_error_t uvc_get_stream_ctrl_format_size(
  *                  uvc_get_format_descs() for devh
  * @param[in] interval Frame interval in 100 ns units, or 0 to request
  *                     frame->dwDefaultFrameInterval
- * @retval UVC_SUCCESS The probe succeeded and the camera returned the
- *         requested format and frame indices
+ * @retval UVC_SUCCESS No probe request reported an error, and the format and
+ *         frame indices in ctrl match the request. An empty reply from the
+ *         camera is not detected.
  * @retval UVC_ERROR_INVALID_PARAM frame is NULL
  * @retval UVC_ERROR_INVALID_MODE The frame does not offer the requested
  *         interval, or the format or frame index differs after probing
