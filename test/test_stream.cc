@@ -18,6 +18,34 @@
 #include "libuvc/libuvc.h"
 #include "libuvc/libuvc_internal.h"
 
+extern "C" uvc_frame_desc_t *_uvc_find_frame_desc_interval(
+    uvc_device_handle_t *devh, enum uvc_frame_format cf, int width, int height,
+    uint32_t interval);
+
+/* Stand-ins for the libusb functions that negotiation calls: a camera that
+ * accepts what it is asked for. */
+static unsigned char probe_request[48];
+
+extern "C" int LIBUSB_CALL libusb_detach_kernel_driver(libusb_device_handle *,
+                                                       int) {
+  return LIBUSB_ERROR_NOT_FOUND;
+}
+
+extern "C" int LIBUSB_CALL libusb_claim_interface(libusb_device_handle *, int) {
+  return LIBUSB_SUCCESS;
+}
+
+extern "C" int LIBUSB_CALL libusb_control_transfer(
+    libusb_device_handle *, uint8_t, uint8_t request, uint16_t, uint16_t,
+    unsigned char *data, uint16_t length, unsigned int) {
+  if (request == UVC_SET_CUR)
+    std::memcpy(probe_request, data, length);
+  else if (request == UVC_GET_CUR)
+    std::memcpy(data, probe_request, length);
+  else  /* GET_MAX */
+    std::memset(data, 0xff, length);
+  return length;
+}
 extern "C" void _uvc_process_payload(uvc_stream_handle_t *strmh,
                                      uint8_t *payload, size_t payload_len);
 extern "C" void _uvc_populate_frame(uvc_stream_handle_t *strmh);
@@ -113,6 +141,104 @@ TEST(FrameFormatMatch, NullGuidDoesNotMatchAbstractFormats) {
               uvc_get_stream_ctrl_format_size(&devh, &ctrl, cf, 640, 480, 0))
         << "format " << cf;
   }
+}
+
+/** A device with two 1920x1080 YUYV frame descriptors: one lists 24 Hz and
+ * 24/1.001 Hz (libuvc/libuvc#297), the other has a range. */
+class FrameIntervalTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    static const uint8_t yuyv[16] = {'Y', 'U', 'Y', '2', 0x00, 0x00, 0x10, 0x00,
+                                     0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b,
+                                     0x71};
+
+    listed_.prev = &range_;
+    listed_.next = &range_;
+    listed_.wWidth = 1920;
+    listed_.wHeight = 1080;
+    listed_.intervals = intervals_;
+    listed_.dwDefaultFrameInterval = 416667;
+    listed_.parent = &format_;
+
+    range_.prev = &listed_;
+    range_.wWidth = 1920;
+    range_.wHeight = 1080;
+    range_.dwMinFrameInterval = 166833;
+    range_.dwMaxFrameInterval = 333666;
+    range_.dwFrameIntervalStep = 166833;
+
+    format_.prev = &format_;
+    format_.parent = &stream_if_;
+    std::memcpy(format_.guidFormat, yuyv, sizeof(yuyv));
+    format_.frame_descs = &listed_;
+
+    stream_if_.prev = &stream_if_;
+    stream_if_.format_descs = &format_;
+
+    info_.stream_ifs = &stream_if_;
+    devh_.info = &info_;
+  }
+
+  uvc_frame_desc_t *Find(uint32_t interval, int height = 1080) {
+    return _uvc_find_frame_desc_interval(&devh_, UVC_FRAME_FORMAT_YUYV, 1920,
+                                         height, interval);
+  }
+
+  uint32_t intervals_[3] = {416667, 417083, 0};
+  uvc_frame_desc_t listed_{}, range_{};
+  uvc_format_desc_t format_{};
+  uvc_streaming_interface_t stream_if_{};
+  uvc_device_info_t info_{};
+  uvc_device_handle_t devh_{};
+};
+
+TEST_F(FrameIntervalTest, ListedIntervalMatchesExactly) {
+  EXPECT_EQ(Find(416667), &listed_);
+  EXPECT_EQ(Find(417083), &listed_);
+  EXPECT_EQ(Find(416668), nullptr);
+}
+
+TEST_F(FrameIntervalTest, RangeMatchesItsSteps) {
+  EXPECT_EQ(Find(166833), &range_);
+  EXPECT_EQ(Find(333666), &range_);
+  EXPECT_EQ(Find(166834), nullptr);
+  EXPECT_EQ(Find(166832), nullptr);
+  EXPECT_EQ(Find(500499), nullptr);
+
+  range_.dwFrameIntervalStep = 0;
+  EXPECT_EQ(Find(166834), &range_);
+}
+
+TEST_F(FrameIntervalTest, ZeroMatchesTheFirstOfThatSize) {
+  EXPECT_EQ(Find(0), &listed_);
+  EXPECT_EQ(Find(0, 720), nullptr);
+}
+
+/** The camera is asked for the interval given, not for the default one. */
+TEST_F(FrameIntervalTest, NegotiatesTheIntervalAskedFor) {
+  /* 0 is the default, 416667 */
+  const uint32_t asked_and_sent[][2] = {
+      {417083, 417083}, {416667, 416667}, {0, 416667}};
+
+  for (const auto &interval : asked_and_sent) {
+    uvc_stream_ctrl_t ctrl{};
+
+    std::memset(probe_request, 0, sizeof(probe_request));
+    EXPECT_EQ(uvc_get_stream_ctrl_format_size_interval(
+                  &devh_, &ctrl, UVC_FRAME_FORMAT_YUYV, 1920, 1080, interval[0]),
+              UVC_SUCCESS);
+    EXPECT_EQ(DW_TO_UINT32(probe_request + 4), interval[1]);
+    EXPECT_EQ(ctrl.dwFrameInterval, interval[1]);
+  }
+}
+
+/** Refused before anything is claimed or sent. */
+TEST_F(FrameIntervalTest, IntervalNotOfferedIsInvalidMode) {
+  uvc_stream_ctrl_t ctrl{};
+
+  EXPECT_EQ(uvc_get_stream_ctrl_format_size_interval(
+                &devh_, &ctrl, UVC_FRAME_FORMAT_YUYV, 1920, 1080, 400000),
+            UVC_ERROR_INVALID_MODE);
 }
 
 /* The PTS and SCR flags announce fields that follow the two-byte header, but
