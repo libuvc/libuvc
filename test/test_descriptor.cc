@@ -210,6 +210,36 @@ TEST_F(DescriptorTest, VcHeaderRejectsInterfaceIndexOutOfRange) {
   EXPECT_VC_HEADER_REJECTED(1, block, sizeof(block));
 }
 
+/* Interface numbers can have gaps. baInterfaceNr[] and every request to the
+ * camera use the number, which is then not the position in the config. */
+TEST_F(DescriptorTest, InterfacesAreFoundByNumber) {
+  static const unsigned char block[] = {
+    0x0d, 0x24, 0x01, 0x00, 0x01, 0x0d, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x01,   /* bInCollection = 1 */
+    0x04    /* baInterfaceNr[0] = 4, the second interface */
+  };
+
+  SetUpConfig(2);
+  tc_.altsettings[0].bInterfaceNumber = 2;
+  tc_.altsettings[0].bInterfaceSubClass = UVC_SC_VIDEOCONTROL;
+  tc_.altsettings[1].bInterfaceNumber = 4;
+  uvc_test_config_set_extra(&tc_, 0, block, sizeof(block));
+
+  EXPECT_EQ(uvc_scan_control(nullptr, &info_), UVC_SUCCESS);
+  EXPECT_EQ(info_.ctrl_if.bInterfaceNumber, 2);
+  ASSERT_NE(info_.stream_ifs, nullptr);
+  EXPECT_EQ(info_.stream_ifs->bInterfaceNumber, 4);
+}
+
+/** A number that is only a valid position names no interface. */
+TEST_F(DescriptorTest, ScanStreamingRejectsPositionThatIsNoNumber) {
+  SetUpConfig(2);
+  tc_.altsettings[1].bInterfaceNumber = 4;
+
+  EXPECT_EQ(uvc_scan_streaming(&info_, 1), UVC_ERROR_INVALID_DEVICE);
+  EXPECT_EQ(info_.stream_ifs, nullptr);
+}
+
 /* The same bug reached directly, which is where the sanitizer report points. */
 TEST_F(DescriptorTest, ScanStreamingAcceptsInterfaceIndexInRange) {
   SetUpConfig(2);

@@ -1157,7 +1157,6 @@ uvc_error_t uvc_stream_start(
 ) {
   /* USB interface we'll be using */
   const struct libusb_interface *interface;
-  int interface_id;
   char isochronous;
   uvc_frame_desc_t *frame_desc;
   uvc_format_desc_t *format_desc;
@@ -1198,8 +1197,8 @@ uvc_error_t uvc_stream_start(
   }
 
   // Get the interface that provides the chosen format and frame configuration
-  interface_id = strmh->stream_if->bInterfaceNumber;
-  interface = &strmh->devh->info->config->interface[interface_id];
+  interface = uvc_find_interface(strmh->devh->info->config,
+                                 strmh->stream_if->bInterfaceNumber);
 
   /* A VS interface uses isochronous transfers iff it has multiple altsettings.
    * (UVC 1.5: 2.4.3. VideoStreaming Interface) */
