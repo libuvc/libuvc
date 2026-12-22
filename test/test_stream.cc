@@ -295,8 +295,16 @@ TEST_F(FrameIntervalTest, LegacyNoMatchDoesNotTouchUsb) {
   EXPECT_EQ(transfers, 0);
 }
 
-TEST_F(FrameIntervalTest, LegacyStillProbesAfterFailedClaim) {
+TEST_F(FrameIntervalTest, ClaimFailureStopsLegacyNegotiation) {
   claim_result = LIBUSB_ERROR_BUSY;
+  EXPECT_EQ(uvc_get_stream_ctrl_format_size(&devh_, &ctrl_,
+                UVC_FRAME_FORMAT_YUYV, 1920, 1080, 0), UVC_ERROR_BUSY);
+  EXPECT_EQ(claims, 1);
+  EXPECT_EQ(transfers, 0);
+  EXPECT_EQ(ctrl_.dwFrameInterval, 0u);
+}
+
+TEST_F(FrameIntervalTest, LegacyZeroUsesFirstListedInterval) {
   EXPECT_EQ(uvc_get_stream_ctrl_format_size(&devh_, &ctrl_,
                 UVC_FRAME_FORMAT_YUYV, 1920, 1080, 0), UVC_SUCCESS);
   EXPECT_EQ(claims, 1);
