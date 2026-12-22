@@ -509,10 +509,18 @@ uvc_frame_desc_t *uvc_find_frame_desc(uvc_device_handle_t *devh,
 }
 
 static uvc_error_t _uvc_negotiate_frame(uvc_device_handle_t *devh,
-    uvc_stream_ctrl_t *ctrl, const uvc_frame_desc_t *frame, uint32_t interval) {
-  ctrl->bInterfaceNumber = frame->parent->parent->bInterfaceNumber;
-  UVC_DEBUG("claiming streaming interface %d", ctrl->bInterfaceNumber);
-  uvc_claim_if(devh, ctrl->bInterfaceNumber);
+    uvc_stream_ctrl_t *ctrl, const uvc_frame_desc_t *frame, uint32_t interval,
+    int check_claim) {
+  uint8_t interface_number = frame->parent->parent->bInterfaceNumber;
+  uvc_error_t ret;
+
+  UVC_DEBUG("claiming streaming interface %d", interface_number);
+  ret = uvc_claim_if(devh, interface_number);
+  /* The legacy whole-fps API probes even if the claim failed. */
+  if (check_claim && ret != UVC_SUCCESS)
+    return ret;
+
+  ctrl->bInterfaceNumber = interface_number;
   uvc_query_stream_ctrl(devh, ctrl, 1, UVC_GET_MAX);
 
   ctrl->bmHint = (1 << 0); /* don't negotiate interval */
@@ -561,7 +569,7 @@ uvc_error_t uvc_get_stream_ctrl_format_size(
           for (interval = frame->intervals; *interval; ++interval) {
             // allow a fps rate of zero to mean "accept first rate available"
             if (10000000 / *interval == (unsigned int) fps || fps == 0)
-              return _uvc_negotiate_frame(devh, ctrl, frame, *interval);
+              return _uvc_negotiate_frame(devh, ctrl, frame, *interval, 0);
           }
         } else {
           /* A range of intervals, of which fps 0 takes the first, as above:
@@ -576,7 +584,7 @@ uvc_error_t uvc_get_stream_ctrl_format_size(
               && interval_100ns <= frame->dwMaxFrameInterval
               && !(interval_offset && frame->dwFrameIntervalStep
                    && (interval_offset % frame->dwFrameIntervalStep)))
-            return _uvc_negotiate_frame(devh, ctrl, frame, interval_100ns);
+            return _uvc_negotiate_frame(devh, ctrl, frame, interval_100ns, 0);
         }
       }
     }
@@ -598,10 +606,11 @@ uvc_error_t uvc_get_stream_ctrl_format_size(
  *                  uvc_get_format_descs() for devh
  * @param[in] interval Frame interval in 100 ns units, or 0 to request
  *                     frame->dwDefaultFrameInterval
- * @retval UVC_SUCCESS The camera accepted the format and frame
+ * @retval UVC_SUCCESS The format and frame indices in ctrl match the request
+ *         after probing. This does not guarantee that the USB transfers succeeded.
  * @retval UVC_ERROR_INVALID_PARAM frame is NULL
  * @retval UVC_ERROR_INVALID_MODE The frame does not offer the requested
- *         interval, or the camera did not accept the format and frame
+ *         interval, or the format or frame index differs after probing
  * @return The error from uvc_claim_if() if the streaming interface cannot
  *         be claimed
  */
@@ -610,8 +619,6 @@ uvc_error_t uvc_get_stream_ctrl_frame_desc(
     uvc_stream_ctrl_t *ctrl,
     const uvc_frame_desc_t *frame,
     uint32_t interval) {
-  uvc_error_t ret;
-
   if (!frame)
     return UVC_ERROR_INVALID_PARAM;
 
@@ -630,12 +637,7 @@ uvc_error_t uvc_get_stream_ctrl_frame_desc(
     return UVC_ERROR_INVALID_MODE;
   }
 
-  /* The legacy API ignores claim errors. Check here before sharing its probe. */
-  ret = uvc_claim_if(devh, frame->parent->parent->bInterfaceNumber);
-  if (ret != UVC_SUCCESS)
-    return ret;
-
-  return _uvc_negotiate_frame(devh, ctrl, frame, interval);
+  return _uvc_negotiate_frame(devh, ctrl, frame, interval, 1);
 }
 
 /** Get a negotiated still control block for some common parameters.

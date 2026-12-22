@@ -18,9 +18,9 @@
 #include "libuvc/libuvc.h"
 #include "libuvc/libuvc_internal.h"
 
-/* Stand-ins for the libusb functions that negotiation calls: a camera that
- * accepts what it is asked for. */
+/* Echo the probe request except for fields overridden by the test. */
 static unsigned char probe_request[48];
+static uvc_stream_ctrl_t probe_reply;
 static int claim_result, claims, transfers;
 
 extern "C" int LIBUSB_CALL libusb_detach_kernel_driver(libusb_device_handle *,
@@ -39,9 +39,16 @@ extern "C" int LIBUSB_CALL libusb_control_transfer(
   ++transfers;
   if (request == UVC_SET_CUR)
     std::memcpy(probe_request, data, length);
-  else if (request == UVC_GET_CUR)
+  else if (request == UVC_GET_CUR) {
     std::memcpy(data, probe_request, length);
-  else  /* GET_MAX */
+    if (probe_reply.bFormatIndex)
+      data[2] = probe_reply.bFormatIndex;
+    if (probe_reply.bFrameIndex)
+      data[3] = probe_reply.bFrameIndex;
+    if (probe_reply.dwFrameInterval) {
+      INT_TO_DW(probe_reply.dwFrameInterval, data + 4);
+    }
+  } else  /* GET_MAX */
     std::memset(data, 0xff, length);
   return length;
 }
@@ -152,6 +159,7 @@ class FrameIntervalTest : public ::testing::Test {
                                      0x71};
 
     claims = transfers = 0;
+    probe_reply = {};
     claim_result = LIBUSB_SUCCESS;
     listed_.bFrameIndex = 1;
     listed_.prev = &range_;
@@ -168,9 +176,9 @@ class FrameIntervalTest : public ::testing::Test {
     range_.prev = &listed_;
     range_.wWidth = 1920;
     range_.wHeight = 1080;
-    range_.dwMinFrameInterval = 166833;
+    range_.dwMinFrameInterval = 133666;
     range_.dwMaxFrameInterval = 333666;
-    range_.dwFrameIntervalStep = 166833;
+    range_.dwFrameIntervalStep = 100000;
 
     format_.bFormatIndex = 3;
     format_.prev = &format_;
@@ -208,17 +216,19 @@ TEST_F(FrameIntervalTest, ListedIntervalMatchesExactly) {
 }
 
 TEST_F(FrameIntervalTest, RangeMatchesItsSteps) {
-  EXPECT_EQ(Negotiate(&range_, 166834), UVC_ERROR_INVALID_MODE);
-  EXPECT_EQ(Negotiate(&range_, 166832), UVC_ERROR_INVALID_MODE);
-  EXPECT_EQ(Negotiate(&range_, 500499), UVC_ERROR_INVALID_MODE);
+  EXPECT_EQ(Negotiate(&range_, 133667), UVC_ERROR_INVALID_MODE);
+  EXPECT_EQ(Negotiate(&range_, 133665), UVC_ERROR_INVALID_MODE);
+  EXPECT_EQ(Negotiate(&range_, 433666), UVC_ERROR_INVALID_MODE);
+  EXPECT_EQ(Negotiate(&range_, 200000), UVC_ERROR_INVALID_MODE);
   EXPECT_EQ(claims, 0);
   EXPECT_EQ(transfers, 0);
-  EXPECT_EQ(Negotiate(&range_, 166833), UVC_SUCCESS);
+  EXPECT_EQ(Negotiate(&range_, 133666), UVC_SUCCESS);
+  EXPECT_EQ(Negotiate(&range_, 233666), UVC_SUCCESS);
   EXPECT_EQ(Negotiate(&range_, 333666), UVC_SUCCESS);
 
   range_.dwFrameIntervalStep = 0;
-  EXPECT_EQ(Negotiate(&range_, 166834), UVC_SUCCESS);
-  EXPECT_EQ(ctrl_.dwFrameInterval, 166834u);
+  EXPECT_EQ(Negotiate(&range_, 133667), UVC_SUCCESS);
+  EXPECT_EQ(ctrl_.dwFrameInterval, 133667u);
 }
 
 TEST_F(FrameIntervalTest, ZeroUsesTheSelectedDescriptorsDefault) {
@@ -244,6 +254,23 @@ TEST_F(FrameIntervalTest, NegotiatesTheIntervalAskedFor) {
     EXPECT_EQ(DW_TO_UINT32(probe_request + 4), interval[1]);
     EXPECT_EQ(ctrl_.dwFrameInterval, interval[1]);
   }
+}
+
+TEST_F(FrameIntervalTest, ReturnsTheCamerasInterval) {
+  probe_reply.dwFrameInterval = 417083;
+  ASSERT_EQ(Negotiate(&listed_, 416667), UVC_SUCCESS);
+  EXPECT_EQ(DW_TO_UINT32(probe_request + 4), 416667u);
+  EXPECT_EQ(ctrl_.dwFrameInterval, 417083u);
+}
+
+TEST_F(FrameIntervalTest, RejectsChangedFormat) {
+  probe_reply.bFormatIndex = 4;
+  EXPECT_EQ(Negotiate(&listed_, 416667), UVC_ERROR_INVALID_MODE);
+}
+
+TEST_F(FrameIntervalTest, RejectsChangedFrame) {
+  probe_reply.bFrameIndex = 2;
+  EXPECT_EQ(Negotiate(&listed_, 416667), UVC_ERROR_INVALID_MODE);
 }
 
 TEST_F(FrameIntervalTest, NullFrameDoesNotTouchUsb) {
