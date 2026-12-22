@@ -127,20 +127,9 @@ TEST_F(NegotiationTest, ClaimErrorIsReturned) {
   EXPECT_EQ(camera.requests, 0);
 }
 
-/** One interface is taken, but another one has the mode as well. */
-TEST_F(NegotiationTest, ClaimErrorDoesNotHideAnotherInterface) {
+TEST_F(NegotiationTest, ClaimErrorIsReturnedEvenIfAnotherInterfaceHasTheMode) {
   AddSecondInterface();
   camera.claim[1] = LIBUSB_ERROR_BUSY;
-
-  EXPECT_EQ(Negotiate(30), UVC_SUCCESS);
-  EXPECT_EQ(ctrl_.bInterfaceNumber, 2);
-}
-
-/** With every interface taken, the first error is the one reported. */
-TEST_F(NegotiationTest, FirstClaimErrorIsReturned) {
-  AddSecondInterface();
-  camera.claim[1] = LIBUSB_ERROR_BUSY;
-  camera.claim[2] = LIBUSB_ERROR_ACCESS;
 
   EXPECT_EQ(Negotiate(30), UVC_ERROR_BUSY);
   EXPECT_EQ(camera.requests, 0);

@@ -520,8 +520,8 @@ uvc_frame_desc_t *uvc_find_frame_desc(uvc_device_handle_t *devh,
  *                the camera offers (the first it lists)
  * @return UVC_ERROR_INVALID_PARAM if fps is negative, UVC_ERROR_INVALID_MODE
  *         if the camera has no such mode, or the error of negotiating with the
- *         camera. If a streaming interface with that frame size could not be
- *         claimed, and no other one has the mode, the error of claiming it.
+ *         camera. If claiming a streaming interface fails, its error is
+ *         returned immediately.
  */
 uvc_error_t uvc_get_stream_ctrl_format_size(
     uvc_device_handle_t *devh,
@@ -530,7 +530,7 @@ uvc_error_t uvc_get_stream_ctrl_format_size(
     int width, int height,
     int fps) {
   uvc_streaming_interface_t *stream_if;
-  uvc_error_t ret, claim_error = UVC_SUCCESS;
+  uvc_error_t ret;
 
   /* Converted to an interval, it would wrap to a very long one. */
   if (fps < 0)
@@ -555,12 +555,8 @@ uvc_error_t uvc_get_stream_ctrl_format_size(
         ctrl->bInterfaceNumber = stream_if->bInterfaceNumber;
         UVC_DEBUG("claiming streaming interface %d", stream_if->bInterfaceNumber );
         ret = uvc_claim_if(devh, ctrl->bInterfaceNumber);
-        if (ret != UVC_SUCCESS) {
-          /* Another interface may have the mode, too. */
-          if (claim_error == UVC_SUCCESS)
-            claim_error = ret;
-          continue;
-        }
+        if (ret != UVC_SUCCESS)
+          return ret;
         /* get the max values, which not every camera answers */
         uvc_query_stream_ctrl( devh, ctrl, 1, UVC_GET_MAX);
 
@@ -603,7 +599,7 @@ uvc_error_t uvc_get_stream_ctrl_format_size(
     }
   }
 
-  return claim_error != UVC_SUCCESS ? claim_error : UVC_ERROR_INVALID_MODE;
+  return UVC_ERROR_INVALID_MODE;
 
 found:
   return uvc_probe_stream_ctrl(devh, ctrl);
