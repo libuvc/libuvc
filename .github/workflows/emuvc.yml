@@ -33,7 +33,7 @@ concurrency:
 jobs:
   suite:
     # The runner emuvc's own CI uses.
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
 
     strategy:
       fail-fast: false
