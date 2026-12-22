@@ -63,7 +63,7 @@ uvc_error_t uvc_parse_vc_processing_unit(uvc_device_info_t *info,
 					 size_t block_size);
 
 uvc_error_t uvc_scan_streaming(uvc_device_info_t *info,
-			       int interface_idx);
+			       int interface_number);
 uvc_error_t uvc_parse_vs(uvc_device_info_t *info,
 			 uvc_streaming_interface_t *stream_if,
 			 const unsigned char *block, size_t block_size);
@@ -1071,6 +1071,30 @@ uvc_error_t uvc_release_if(uvc_device_handle_t *devh, int idx) {
 }
 
 /** @internal
+ * @brief Find an interface by its bInterfaceNumber
+ * @ingroup device
+ *
+ * Interface numbers can have gaps, so the number is not always the position
+ * in config->interface[].
+ *
+ * @return The interface, or NULL if the configuration has none of that number
+ */
+const struct libusb_interface *uvc_find_interface(
+    const struct libusb_config_descriptor *config, int interface_number) {
+  int i;
+
+  for (i = 0; i < config->bNumInterfaces; ++i) {
+    const struct libusb_interface *interface = &config->interface[i];
+
+    if (interface->num_altsetting > 0 &&
+        interface->altsetting[0].bInterfaceNumber == interface_number)
+      return interface;
+  }
+
+  return NULL;
+}
+
+/** @internal
  * Find a device's VideoControl interface and process its descriptor
  * @ingroup device
  *
@@ -1117,7 +1141,7 @@ uvc_error_t uvc_scan_control(uvc_device_handle_t *devh, uvc_device_info_t *info)
     return UVC_ERROR_INVALID_DEVICE;
   }
 
-  info->ctrl_if.bInterfaceNumber = interface_idx;
+  info->ctrl_if.bInterfaceNumber = if_desc->bInterfaceNumber;
   if (if_desc->bNumEndpoints != 0) {
     info->ctrl_if.bEndpointAddress = if_desc->endpoint[0].bEndpointAddress;
   }
@@ -1217,9 +1241,9 @@ uvc_error_t uvc_parse_vc_input_terminal(uvc_device_info_t *info,
 
   UVC_ENTER();
 
-  /* Fixed part is 15 bytes up to and including bControlSize (UVC 1.5 Table
-     3-6); bmControls follows. */
-  if (block_size < 15) {
+  /* Fixed part of any input terminal is 8 bytes, up to and including
+     iTerminal (UVC 1.5 Table 3-4). */
+  if (block_size < 8) {
     UVC_EXIT(UVC_ERROR_INVALID_DEVICE);
     return UVC_ERROR_INVALID_DEVICE;
   }
@@ -1230,8 +1254,10 @@ uvc_error_t uvc_parse_vc_input_terminal(uvc_device_info_t *info,
     return UVC_SUCCESS;
   }
 
-  /* bControlSize counts the bmControls bytes that follow it. */
-  if (block_size < (size_t)15 + block[14]) {
+  /* A camera terminal's fixed part is 15 bytes up to and including
+     bControlSize (UVC 1.5 Table 3-6), which counts the bmControls bytes that
+     follow it. */
+  if (block_size < 15 || block_size < (size_t)15 + block[14]) {
     UVC_EXIT(UVC_ERROR_INVALID_DEVICE);
     return UVC_ERROR_INVALID_DEVICE;
   }
@@ -1420,7 +1446,8 @@ uvc_error_t uvc_parse_vc(
  * @ingroup device
  */
 uvc_error_t uvc_scan_streaming(uvc_device_info_t *info,
-			       int interface_idx) {
+			       int interface_number) {
+  const struct libusb_interface *interface;
   const struct libusb_interface_descriptor *if_desc;
   const unsigned char *buffer;
   size_t buffer_left, block_size;
@@ -1432,15 +1459,16 @@ uvc_error_t uvc_scan_streaming(uvc_device_info_t *info,
 
   ret = UVC_SUCCESS;
 
-  /* interface_idx comes from baInterfaceNr[] in a VideoControl header, i.e.
-     straight from the device, so it can name an interface that does not
+  /* interface_number comes from baInterfaceNr[] in a VideoControl header,
+     i.e. straight from the device, so it can name an interface that does not
      exist. Indexing the array with it unchecked is libuvc/libuvc#300. */
-  if (interface_idx < 0 || interface_idx >= info->config->bNumInterfaces) {
+  interface = uvc_find_interface(info->config, interface_number);
+  if (interface == NULL) {
     UVC_EXIT(UVC_ERROR_INVALID_DEVICE);
     return UVC_ERROR_INVALID_DEVICE;
   }
 
-  if_desc = &(info->config->interface[interface_idx].altsetting[0]);
+  if_desc = &interface->altsetting[0];
   buffer = if_desc->extra;
   buffer_left = if_desc->extra_length;
 
