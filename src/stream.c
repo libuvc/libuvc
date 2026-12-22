@@ -508,6 +508,21 @@ uvc_frame_desc_t *uvc_find_frame_desc(uvc_device_handle_t *devh,
   return NULL;
 }
 
+static uvc_error_t _uvc_negotiate_frame(uvc_device_handle_t *devh,
+    uvc_stream_ctrl_t *ctrl, const uvc_frame_desc_t *frame, uint32_t interval) {
+  ctrl->bInterfaceNumber = frame->parent->parent->bInterfaceNumber;
+  UVC_DEBUG("claiming streaming interface %d", ctrl->bInterfaceNumber);
+  uvc_claim_if(devh, ctrl->bInterfaceNumber);
+  uvc_query_stream_ctrl(devh, ctrl, 1, UVC_GET_MAX);
+
+  ctrl->bmHint = (1 << 0); /* don't negotiate interval */
+  ctrl->bFormatIndex = frame->parent->bFormatIndex;
+  ctrl->bFrameIndex = frame->bFrameIndex;
+  ctrl->dwFrameInterval = interval;
+
+  return uvc_probe_stream_ctrl(devh, ctrl);
+}
+
 /** Get a negotiated streaming control block for some common parameters.
  * @ingroup streaming
  *
@@ -541,26 +556,12 @@ uvc_error_t uvc_get_stream_ctrl_format_size(
         if (frame->wWidth != width || frame->wHeight != height)
           continue;
 
-        uint32_t *interval;
-
-        ctrl->bInterfaceNumber = stream_if->bInterfaceNumber;
-        UVC_DEBUG("claiming streaming interface %d", stream_if->bInterfaceNumber );
-        uvc_claim_if(devh, ctrl->bInterfaceNumber);
-        /* get the max values */
-        uvc_query_stream_ctrl( devh, ctrl, 1, UVC_GET_MAX);
-
         if (frame->intervals) {
+          uint32_t *interval;
           for (interval = frame->intervals; *interval; ++interval) {
             // allow a fps rate of zero to mean "accept first rate available"
-            if (10000000 / *interval == (unsigned int) fps || fps == 0) {
-
-              ctrl->bmHint = (1 << 0); /* don't negotiate interval */
-              ctrl->bFormatIndex = format->bFormatIndex;
-              ctrl->bFrameIndex = frame->bFrameIndex;
-              ctrl->dwFrameInterval = *interval;
-
-              goto found;
-            }
+            if (10000000 / *interval == (unsigned int) fps || fps == 0)
+              return _uvc_negotiate_frame(devh, ctrl, frame, *interval);
           }
         } else {
           /* A range of intervals, of which fps 0 takes the first, as above:
@@ -574,117 +575,67 @@ uvc_error_t uvc_get_stream_ctrl_format_size(
           if (interval_100ns >= frame->dwMinFrameInterval
               && interval_100ns <= frame->dwMaxFrameInterval
               && !(interval_offset && frame->dwFrameIntervalStep
-                   && (interval_offset % frame->dwFrameIntervalStep))) {
-
-            ctrl->bmHint = (1 << 0);
-            ctrl->bFormatIndex = format->bFormatIndex;
-            ctrl->bFrameIndex = frame->bFrameIndex;
-            ctrl->dwFrameInterval = interval_100ns;
-
-            goto found;
-          }
+                   && (interval_offset % frame->dwFrameIntervalStep)))
+            return _uvc_negotiate_frame(devh, ctrl, frame, interval_100ns);
         }
       }
     }
   }
 
   return UVC_ERROR_INVALID_MODE;
-
-found:
-  return uvc_probe_stream_ctrl(devh, ctrl);
 }
 
-/** @internal
- * @brief Find a frame descriptor of the given format and size that offers a
- * frame interval
- *
- * @param interval Frame interval in 100 ns units, or 0 for any
- * @return The first such descriptor, or NULL
- */
-uvc_frame_desc_t *_uvc_find_frame_desc_interval(uvc_device_handle_t *devh,
-    enum uvc_frame_format cf, int width, int height, uint32_t interval) {
-  uvc_streaming_interface_t *stream_if;
-  uvc_format_desc_t *format;
-  uvc_frame_desc_t *frame;
-  uint32_t *listed;
-
-  DL_FOREACH(devh->info->stream_ifs, stream_if) {
-    DL_FOREACH(stream_if->format_descs, format) {
-      if (!_uvc_frame_format_matches_guid(cf, format->guidFormat))
-        continue;
-
-      DL_FOREACH(format->frame_descs, frame) {
-        if (frame->wWidth != width || frame->wHeight != height)
-          continue;
-
-        if (interval == 0)
-          return frame;
-
-        if (frame->intervals) {
-          for (listed = frame->intervals; *listed; ++listed) {
-            if (*listed == interval)
-              return frame;
-          }
-        } else if (interval >= frame->dwMinFrameInterval
-            && interval <= frame->dwMaxFrameInterval
-            /* As for whole rates, a zero step allows the whole range. */
-            && (!frame->dwFrameIntervalStep
-                || (interval - frame->dwMinFrameInterval)
-                   % frame->dwFrameIntervalStep == 0)) {
-          return frame;
-        }
-      }
-    }
-  }
-
-  return NULL;
-}
-
-/** Get a negotiated streaming control block for an exact frame interval.
+/** Negotiate a stream for a specific frame descriptor and frame interval.
  * @ingroup streaming
  *
- * Like uvc_get_stream_ctrl_format_size(), whose whole frames per second can't
- * tell e.g. 24 Hz (416667) from 24/1.001 Hz (417083). The intervals a camera
- * offers are in the frame descriptors, see uvc_get_format_descs().
+ * Unlike uvc_get_stream_ctrl_format_size(), this selects the exact descriptor
+ * even when several frames have the same format and dimensions. The camera
+ * may choose a different interval; check ctrl->dwFrameInterval on success.
  *
- * The camera may still settle on another interval: ctrl->dwFrameInterval is
- * its answer.
- *
- * @param[in] devh Device handle
- * @param[in,out] ctrl Control block
- * @param[in] cf Type of streaming format
- * @param[in] width Desired frame width
- * @param[in] height Desired frame height
- * @param[in] interval Frame interval in 100 ns units, or 0 for the default
- *                interval of the first frame descriptor of that size
- * @return UVC_ERROR_INVALID_MODE if the camera does not offer the interval
+ * @param[in] devh Open device handle
+ * @param[out] ctrl Control block to receive the negotiated settings
+ * @param[in] frame Frame from the frame_descs list of a format returned by
+ *                  uvc_get_format_descs() for devh
+ * @param[in] interval Frame interval in 100 ns units, or 0 to request
+ *                     frame->dwDefaultFrameInterval
+ * @retval UVC_SUCCESS The camera accepted the format and frame
+ * @retval UVC_ERROR_INVALID_PARAM frame is NULL
+ * @retval UVC_ERROR_INVALID_MODE The frame does not offer the requested
+ *         interval, or the camera did not accept the format and frame
+ * @return The error from uvc_claim_if() if the streaming interface cannot
+ *         be claimed
  */
-uvc_error_t uvc_get_stream_ctrl_format_size_interval(
+uvc_error_t uvc_get_stream_ctrl_frame_desc(
     uvc_device_handle_t *devh,
     uvc_stream_ctrl_t *ctrl,
-    enum uvc_frame_format cf,
-    int width, int height,
+    const uvc_frame_desc_t *frame,
     uint32_t interval) {
-  uvc_frame_desc_t *frame;
   uvc_error_t ret;
 
-  frame = _uvc_find_frame_desc_interval(devh, cf, width, height, interval);
   if (!frame)
-    return UVC_ERROR_INVALID_MODE;
+    return UVC_ERROR_INVALID_PARAM;
 
-  ctrl->bInterfaceNumber = frame->parent->parent->bInterfaceNumber;
-  ret = uvc_claim_if(devh, ctrl->bInterfaceNumber);
+  if (!interval) {
+    interval = frame->dwDefaultFrameInterval;
+  } else if (frame->intervals) {
+    const uint32_t *listed = frame->intervals;
+    while (*listed && *listed != interval)
+      ++listed;
+    if (!*listed)
+      return UVC_ERROR_INVALID_MODE;
+  } else if (interval < frame->dwMinFrameInterval
+      || interval > frame->dwMaxFrameInterval
+      || (frame->dwFrameIntervalStep
+          && (interval - frame->dwMinFrameInterval) % frame->dwFrameIntervalStep)) {
+    return UVC_ERROR_INVALID_MODE;
+  }
+
+  /* The legacy API ignores claim errors. Check here before sharing its probe. */
+  ret = uvc_claim_if(devh, frame->parent->parent->bInterfaceNumber);
   if (ret != UVC_SUCCESS)
     return ret;
-  /* get the max values */
-  uvc_query_stream_ctrl(devh, ctrl, 1, UVC_GET_MAX);
 
-  ctrl->bmHint = (1 << 0); /* don't negotiate interval */
-  ctrl->bFormatIndex = frame->parent->bFormatIndex;
-  ctrl->bFrameIndex = frame->bFrameIndex;
-  ctrl->dwFrameInterval = interval ? interval : frame->dwDefaultFrameInterval;
-
-  return uvc_probe_stream_ctrl(devh, ctrl);
+  return _uvc_negotiate_frame(devh, ctrl, frame, interval);
 }
 
 /** Get a negotiated still control block for some common parameters.
