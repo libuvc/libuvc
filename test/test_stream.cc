@@ -268,3 +268,57 @@ TEST(FrameFormatForGuid, Gray8MatchesY800AndY8) {
   EXPECT_EQ(UVC_FRAME_FORMAT_GRAY8, uvc_frame_format_for_guid(y800));
   EXPECT_EQ(UVC_FRAME_FORMAT_GRAY8, uvc_frame_format_for_guid(y8));
 }
+
+extern "C" size_t _uvc_endpoint_bytes_per_packet(
+    const struct libusb_interface_descriptor *altsetting,
+    uint8_t endpoint_address);
+
+/** An endpoint descriptor, as libusb hands it over. */
+static libusb_endpoint_descriptor Endpoint(uint8_t address, uint8_t type,
+                                           uint16_t max_packet_size) {
+  libusb_endpoint_descriptor endpoint{};
+  endpoint.bLength = LIBUSB_DT_ENDPOINT_SIZE;
+  endpoint.bDescriptorType = LIBUSB_DT_ENDPOINT;
+  endpoint.bEndpointAddress = address;
+  endpoint.bmAttributes = type;
+  endpoint.wMaxPacketSize = max_packet_size;
+  return endpoint;
+}
+
+/* A SuperSpeed altsetting can list the bulk endpoint for still images before
+ * the video one. Its companion's wBytesPerInterval, 0 for bulk, was taken for
+ * the video endpoint's, so the altsetting looked like it had no bandwidth. */
+TEST(EndpointBytesPerPacket, SuperSpeedCompanionIsTheVideoEndpoints) {
+  static const unsigned char still_companion[] = {0x06, 0x30, 0x00, 0x00,
+                                                  0x00, 0x00};
+  /* bMaxBurst 2, wBytesPerInterval 3072 */
+  static const unsigned char video_companion[] = {0x06, 0x30, 0x02, 0x00,
+                                                  0x00, 0x0c};
+  libusb_endpoint_descriptor endpoints[] = {
+      Endpoint(0x82, LIBUSB_TRANSFER_TYPE_BULK, 1024),
+      Endpoint(0x81, LIBUSB_TRANSFER_TYPE_ISOCHRONOUS, 1024)};
+  endpoints[0].extra = still_companion;
+  endpoints[0].extra_length = sizeof(still_companion);
+  endpoints[1].extra = video_companion;
+  endpoints[1].extra_length = sizeof(video_companion);
+
+  libusb_interface_descriptor altsetting{};
+  altsetting.bNumEndpoints = 2;
+  altsetting.endpoint = endpoints;
+
+  EXPECT_EQ(_uvc_endpoint_bytes_per_packet(&altsetting, 0x81), 3072u);
+}
+
+/** Without a companion, wMaxPacketSize holds the size and the multiplier. */
+TEST(EndpointBytesPerPacket, HighSpeedUsesMaxPacketSize) {
+  libusb_endpoint_descriptor endpoints[] = {
+      Endpoint(0x82, LIBUSB_TRANSFER_TYPE_BULK, 512),
+      Endpoint(0x81, LIBUSB_TRANSFER_TYPE_ISOCHRONOUS, 0x1400)};
+
+  libusb_interface_descriptor altsetting{};
+  altsetting.bNumEndpoints = 2;
+  altsetting.endpoint = endpoints;
+
+  EXPECT_EQ(_uvc_endpoint_bytes_per_packet(&altsetting, 0x81), 3072u);
+  EXPECT_EQ(_uvc_endpoint_bytes_per_packet(&altsetting, 0x83), 0u);
+}
