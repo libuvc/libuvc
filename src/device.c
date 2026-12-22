@@ -1217,9 +1217,9 @@ uvc_error_t uvc_parse_vc_input_terminal(uvc_device_info_t *info,
 
   UVC_ENTER();
 
-  /* Fixed part is 15 bytes up to and including bControlSize (UVC 1.5 Table
-     3-6); bmControls follows. */
-  if (block_size < 15) {
+  /* Fixed part of any input terminal is 8 bytes, up to and including
+     iTerminal (UVC 1.5 Table 3-4). */
+  if (block_size < 8) {
     UVC_EXIT(UVC_ERROR_INVALID_DEVICE);
     return UVC_ERROR_INVALID_DEVICE;
   }
@@ -1230,8 +1230,10 @@ uvc_error_t uvc_parse_vc_input_terminal(uvc_device_info_t *info,
     return UVC_SUCCESS;
   }
 
-  /* bControlSize counts the bmControls bytes that follow it. */
-  if (block_size < (size_t)15 + block[14]) {
+  /* A camera terminal's fixed part is 15 bytes up to and including
+     bControlSize (UVC 1.5 Table 3-6), which counts the bmControls bytes that
+     follow it. */
+  if (block_size < 15 || block_size < (size_t)15 + block[14]) {
     UVC_EXIT(UVC_ERROR_INVALID_DEVICE);
     return UVC_ERROR_INVALID_DEVICE;
   }

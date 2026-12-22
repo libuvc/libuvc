@@ -353,6 +353,39 @@ TEST_F(DescriptorTest, ParseVcInputTerminalOversizedControls) {
   });
 }
 
+/* Only a camera terminal has the lens fields and bmControls. Any other input
+ * terminal, like the composite connector of a capture device, is complete at
+ * 8 bytes. It is skipped, and must not fail the whole device. */
+TEST_F(DescriptorTest, ParseVcSkipsShortNonCameraInputTerminal) {
+  static const unsigned char block[] = {
+    0x08, 0x24, 0x02,   /* VC_INPUT_TERMINAL */
+    0x01,               /* bTerminalID */
+    0x01, 0x04,         /* wTerminalType = COMPOSITE_CONNECTOR (0x0401) */
+    0x00, 0x00          /* bAssocTerminal, iTerminal */
+  };
+
+  SetUpConfig(1);
+
+  EXPECT_EQ(uvc_parse_vc(&info_, block, sizeof(block)), UVC_SUCCESS);
+  EXPECT_EQ(info_.ctrl_if.input_term_descs, nullptr);
+}
+
+/** The same length is still too short for a camera terminal. */
+TEST_F(DescriptorTest, ParseVcRejectsShortCameraInputTerminal) {
+  static const unsigned char block[] = {
+    0x08, 0x24, 0x02,   /* VC_INPUT_TERMINAL */
+    0x01,               /* bTerminalID */
+    0x01, 0x02,         /* wTerminalType = ITT_CAMERA (0x0201) */
+    0x00, 0x00          /* bAssocTerminal, iTerminal */
+  };
+
+  SetUpConfig(1);
+
+  EXPECT_EQ(uvc_parse_vc(&info_, block, sizeof(block)),
+            UVC_ERROR_INVALID_DEVICE);
+  EXPECT_EQ(info_.ctrl_if.input_term_descs, nullptr);
+}
+
 /* Processing unit: same shape, bControlSize at block[7]. */
 TEST_F(DescriptorTest, ParseVcProcessingUnitOversizedControls) {
   unsigned char block[13] = {};
