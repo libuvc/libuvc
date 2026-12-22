@@ -1,0 +1,104 @@
+name: emuvc
+
+# Runs the end-to-end suite of emuvc (https://github.com/drinkcat/emuvc), a
+# UVC camera emulator, against this tree: libuvc and its test programs talk to
+# emulated cameras through emuvc's libusb replacement, so the suite needs no
+# hardware and no root.
+#
+# Advisory only: the suite lives in another repository and moves on its own,
+# so a failing case does not fail this check. The results (failed cases, known
+# libuvc bugs, bugs that pass now) are in the job summary, and failures show
+# as annotations on the run.
+
+on:
+  push:
+    branches: [ "master" ]
+  pull_request:
+    branches: [ "master" ]
+
+  workflow_dispatch:
+    inputs:
+      emuvc_ref:
+        description: 'emuvc branch, tag or commit'
+        required: false
+        default: 'main'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  suite:
+    # The runner emuvc's own CI uses.
+    runs-on: ubuntu-26.04
+
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [ plain, asan ]
+
+    name: emuvc suite${{ matrix.variant == 'asan' && ', ASan+UBSan' || '' }} (advisory)
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: libuvc
+
+      - uses: actions/checkout@v5
+        with:
+          repository: drinkcat/emuvc
+          ref: ${{ inputs.emuvc_ref || 'main' }}
+          path: emuvc
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake pkg-config libjpeg-dev libusb-1.0-0-dev
+
+      - name: Install Rust
+        working-directory: emuvc
+        run: rustup toolchain install # the version in emuvc's rust-toolchain.toml
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: emuvc
+
+      # continue-on-error: a failure marks this step but leaves the job, and
+      # the check, green.
+      - name: Run the suite
+        id: suite
+        continue-on-error: true
+        working-directory: emuvc
+        env:
+          LIBUVC_SRC: ${{ github.workspace }}/libuvc
+          LIBUVC_TEST_MARKDOWN: ${{ runner.temp }}/report.md
+        run: |
+          if [ "${{ matrix.variant }}" = asan ]; then
+            scripts/libuvc-asan.sh
+          else
+            scripts/libuvc-test.sh
+          fi
+
+      - name: Job summary
+        if: ${{ !cancelled() }}
+        run: |
+          f="$RUNNER_TEMP/report.md"
+          if [ -f "$f" ]; then
+            cat "$f" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No report: the suite stopped before running, see the log (build log: emuvc/target/libuvc-build.log)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "${{ steps.suite.outcome }}" = failure ]; then
+            echo "::warning title=emuvc suite (advisory)::The emuvc suite failed, see the job summary. This does not block the change."
+          fi
+
+      - name: libuvc build log
+        if: ${{ steps.suite.outcome == 'failure' }}
+        run: tail -50 emuvc/target/libuvc-build.log || true
+
+      # rust-cache saves all of emuvc/target/: keep only cargo's outputs there.
+      - if: always()
+        run: rm -rf emuvc/target/libuvc-*
