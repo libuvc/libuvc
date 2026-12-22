@@ -428,6 +428,7 @@ uvc_error_t uvc_trigger_still(
  */
 uvc_error_t uvc_stream_ctrl(uvc_stream_handle_t *strmh, uvc_stream_ctrl_t *ctrl) {
   uvc_error_t ret;
+  uint8_t *outbuf = NULL, *holdbuf = NULL;
 
   if (strmh->stream_if->bInterfaceNumber != ctrl->bInterfaceNumber)
     return UVC_ERROR_INVALID_PARAM;
@@ -436,12 +437,47 @@ uvc_error_t uvc_stream_ctrl(uvc_stream_handle_t *strmh, uvc_stream_ctrl_t *ctrl)
   if (strmh->running)
     return UVC_ERROR_BUSY;
 
+  /* Payloads are only checked against dwMaxVideoFrameSize, so the buffers must
+   * always have that size. */
+  if (!strmh->outbuf ||
+      ctrl->dwMaxVideoFrameSize != strmh->cur_ctrl.dwMaxVideoFrameSize) {
+    outbuf = malloc( ctrl->dwMaxVideoFrameSize );
+    holdbuf = malloc( ctrl->dwMaxVideoFrameSize );
+    if (!outbuf || !holdbuf) {
+      ret = UVC_ERROR_NO_MEM;
+      goto fail;
+    }
+  }
+
   ret = uvc_query_stream_ctrl(strmh->devh, ctrl, 0, UVC_SET_CUR);
   if (ret != UVC_SUCCESS)
-    return ret;
+    goto fail;
+
+  /* A thread that polls may still be copying the last picture, even though the
+   * stream was stopped. */
+  pthread_mutex_lock(&strmh->cb_mutex);
+
+  if (outbuf) {
+    free(strmh->outbuf);
+    free(strmh->holdbuf);
+    strmh->outbuf = outbuf;
+    strmh->holdbuf = holdbuf;
+
+    /* The pictures in the old buffers are gone. */
+    strmh->got_bytes = strmh->hold_bytes = 0;
+    strmh->meta_got_bytes = strmh->meta_hold_bytes = 0;
+    strmh->hold_seq = 0;
+  }
 
   strmh->cur_ctrl = *ctrl;
+
+  pthread_mutex_unlock(&strmh->cb_mutex);
   return UVC_SUCCESS;
+
+fail:
+  free(outbuf);
+  free(holdbuf);
+  return ret;
 }
 
 /** @brief Gets current stream control block
@@ -1106,6 +1142,8 @@ uvc_error_t uvc_stream_open_ctrl(uvc_device_handle_t *devh, uvc_stream_handle_t 
   strmh->devh = devh;
   strmh->stream_if = stream_if;
   strmh->frame.library_owns_data = 1;
+  pthread_mutex_init(&strmh->cb_mutex, NULL);
+  pthread_cond_init(&strmh->cb_cond, NULL);
 
   ret = uvc_claim_if(strmh->devh, strmh->stream_if->bInterfaceNumber);
   if (ret != UVC_SUCCESS)
@@ -1118,14 +1156,8 @@ uvc_error_t uvc_stream_open_ctrl(uvc_device_handle_t *devh, uvc_stream_handle_t 
   // Set up the streaming status and data space
   strmh->running = 0;
 
-  strmh->outbuf = malloc( ctrl->dwMaxVideoFrameSize );
-  strmh->holdbuf = malloc( ctrl->dwMaxVideoFrameSize );
-
   strmh->meta_outbuf = malloc( LIBUVC_XFER_META_BUF_SIZE );
   strmh->meta_holdbuf = malloc( LIBUVC_XFER_META_BUF_SIZE );
-   
-  pthread_mutex_init(&strmh->cb_mutex, NULL);
-  pthread_cond_init(&strmh->cb_cond, NULL);
 
   DL_APPEND(devh->streams, strmh);
 
@@ -1135,8 +1167,11 @@ uvc_error_t uvc_stream_open_ctrl(uvc_device_handle_t *devh, uvc_stream_handle_t 
   return UVC_SUCCESS;
 
 fail:
-  if(strmh)
+  if(strmh) {
+    pthread_cond_destroy(&strmh->cb_cond);
+    pthread_mutex_destroy(&strmh->cb_mutex);
     free(strmh);
+  }
   UVC_EXIT(ret);
   return ret;
 }

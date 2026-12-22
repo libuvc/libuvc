@@ -50,7 +50,14 @@ target_link_libraries(test_stream
 )
 target_include_directories(test_stream PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
-foreach(test_name IN ITEMS test_frame test_frame_reference test_frame_mjpeg test_descriptor test_stream)
+# Defines the libusb function that commits the stream settings, which takes
+# precedence over the one in the libusb shared library.
+add_executable(test_stream_ctrl test_stream_ctrl.cc)
+target_link_libraries(test_stream_ctrl
+  PRIVATE uvc_static LibUSB::LibUSB GTest::gtest_main
+)
+
+foreach(test_name IN ITEMS test_frame test_frame_reference test_frame_mjpeg test_descriptor test_stream test_stream_ctrl)
   gtest_discover_tests(${test_name}
     DISCOVERY_TIMEOUT 30
     # A zero-length descriptor makes uvc_scan_streaming() loop forever, so a
