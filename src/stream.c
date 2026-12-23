@@ -974,7 +974,7 @@ void LIBUSB_CALL _uvc_stream_callback(struct libusb_transfer *transfer) {
     pthread_mutex_lock(&strmh->cb_mutex);
 
     /* Mark transfer as deleted. */
-    for(i=0; i < LIBUVC_NUM_TRANSFER_BUFS; i++) {
+    for(i=0; i < strmh->num_transfer_bufs; i++) {
       if(strmh->transfers[i] == transfer) {
         UVC_DEBUG("Freeing transfer %d (%p)", i, transfer);
         free(transfer->buffer);
@@ -983,7 +983,7 @@ void LIBUSB_CALL _uvc_stream_callback(struct libusb_transfer *transfer) {
         break;
       }
     }
-    if(i == LIBUVC_NUM_TRANSFER_BUFS ) {
+    if(i == strmh->num_transfer_bufs ) {
       UVC_DEBUG("transfer %p not found; not freeing!", transfer);
     }
 
@@ -1010,7 +1010,7 @@ void LIBUSB_CALL _uvc_stream_callback(struct libusb_transfer *transfer) {
         pthread_mutex_lock(&strmh->cb_mutex);
 
         /* Mark transfer as deleted. */
-        for (i = 0; i < LIBUVC_NUM_TRANSFER_BUFS; i++) {
+        for (i = 0; i < strmh->num_transfer_bufs; i++) {
           if (strmh->transfers[i] == transfer) {
             UVC_DEBUG("Freeing failed transfer %d (%p)", i, transfer);
             free(transfer->buffer);
@@ -1019,7 +1019,7 @@ void LIBUSB_CALL _uvc_stream_callback(struct libusb_transfer *transfer) {
             break;
           }
         }
-        if (i == LIBUVC_NUM_TRANSFER_BUFS) {
+        if (i == strmh->num_transfer_bufs) {
           UVC_DEBUG("failed transfer %p not found; not freeing!", transfer);
         }
 
@@ -1031,7 +1031,7 @@ void LIBUSB_CALL _uvc_stream_callback(struct libusb_transfer *transfer) {
       pthread_mutex_lock(&strmh->cb_mutex);
 
       /* Mark transfer as deleted. */
-      for(i=0; i < LIBUVC_NUM_TRANSFER_BUFS; i++) {
+      for(i=0; i < strmh->num_transfer_bufs; i++) {
         if(strmh->transfers[i] == transfer) {
           UVC_DEBUG("Freeing orphan transfer %d (%p)", i, transfer);
           free(transfer->buffer);
@@ -1040,7 +1040,7 @@ void LIBUSB_CALL _uvc_stream_callback(struct libusb_transfer *transfer) {
           break;
         }
       }
-      if(i == LIBUVC_NUM_TRANSFER_BUFS ) {
+      if(i == strmh->num_transfer_bufs ) {
         UVC_DEBUG("orphan transfer %p not found; not freeing!", transfer);
       }
 
@@ -1164,6 +1164,14 @@ uvc_error_t uvc_stream_open_ctrl(uvc_device_handle_t *devh, uvc_stream_handle_t 
   pthread_mutex_init(&strmh->cb_mutex, NULL);
   pthread_cond_init(&strmh->cb_cond, NULL);
 
+  strmh->num_transfer_bufs = devh->dev->ctx->num_transfer_bufs;
+  strmh->transfers = calloc(strmh->num_transfer_bufs, sizeof(*strmh->transfers));
+  strmh->transfer_bufs = calloc(strmh->num_transfer_bufs, sizeof(*strmh->transfer_bufs));
+  if (!strmh->transfers || !strmh->transfer_bufs) {
+    ret = UVC_ERROR_NO_MEM;
+    goto fail;
+  }
+
   ret = uvc_claim_if(strmh->devh, strmh->stream_if->bInterfaceNumber);
   if (ret != UVC_SUCCESS)
     goto fail;
@@ -1177,6 +1185,11 @@ uvc_error_t uvc_stream_open_ctrl(uvc_device_handle_t *devh, uvc_stream_handle_t 
 
   strmh->meta_outbuf = malloc( LIBUVC_XFER_META_BUF_SIZE );
   strmh->meta_holdbuf = malloc( LIBUVC_XFER_META_BUF_SIZE );
+  if (!strmh->meta_outbuf || !strmh->meta_holdbuf) {
+    uvc_release_if(strmh->devh, strmh->stream_if->bInterfaceNumber);
+    ret = UVC_ERROR_NO_MEM;
+    goto fail;
+  }
 
   DL_APPEND(devh->streams, strmh);
 
@@ -1187,12 +1200,56 @@ uvc_error_t uvc_stream_open_ctrl(uvc_device_handle_t *devh, uvc_stream_handle_t 
 
 fail:
   if(strmh) {
+    free(strmh->meta_outbuf);
+    free(strmh->meta_holdbuf);
+    free(strmh->transfers);
+    free(strmh->transfer_bufs);
     pthread_cond_destroy(&strmh->cb_cond);
     pthread_mutex_destroy(&strmh->cb_mutex);
     free(strmh);
   }
   UVC_EXIT(ret);
   return ret;
+}
+
+/** @brief Set how many transfers this stream queues at once
+ * @ingroup streaming
+ *
+ * Overrides, for this stream, the count it took from its context when it was
+ * opened (see uvc_set_num_transfer_bufs()). Takes effect on the next
+ * uvc_stream_start().
+ *
+ * @param strmh UVC stream, opened and not running
+ * @param num_bufs Number of transfers, at least 1
+ * @return UVC_SUCCESS, UVC_ERROR_INVALID_PARAM if @p num_bufs is below 1,
+ *         UVC_ERROR_BUSY if the stream is running, or UVC_ERROR_NO_MEM
+ */
+uvc_error_t uvc_stream_set_num_transfer_bufs(uvc_stream_handle_t *strmh, int num_bufs) {
+  struct libusb_transfer **transfers;
+  uint8_t **transfer_bufs;
+
+  if (num_bufs < 1)
+    return UVC_ERROR_INVALID_PARAM;
+  if (strmh->running)
+    return UVC_ERROR_BUSY;
+
+  transfers = calloc(num_bufs, sizeof(*transfers));
+  transfer_bufs = calloc(num_bufs, sizeof(*transfer_bufs));
+  if (!transfers || !transfer_bufs) {
+    free(transfers);
+    free(transfer_bufs);
+    return UVC_ERROR_NO_MEM;
+  }
+
+  /* A stopped stream has no transfers left: uvc_stream_stop() waits for
+   * _uvc_stream_callback() to free every one of them. */
+  free(strmh->transfers);
+  free(strmh->transfer_bufs);
+  strmh->transfers = transfers;
+  strmh->transfer_bufs = transfer_bufs;
+  strmh->num_transfer_bufs = num_bufs;
+
+  return UVC_SUCCESS;
 }
 
 /** Begin streaming video from the stream into the callback function.
@@ -1343,7 +1400,7 @@ uvc_error_t uvc_stream_start(
     }
 
   /* Set up the transfers */
-  for (transfer_id = 0; transfer_id < LIBUVC_NUM_TRANSFER_BUFS; ++transfer_id) {
+  for (transfer_id = 0; transfer_id < strmh->num_transfer_bufs; ++transfer_id) {
       transfer = libusb_alloc_transfer(packets_per_transfer);
       strmh->transfers[transfer_id] = transfer;      
       strmh->transfer_bufs[transfer_id] = malloc(total_transfer_size);
@@ -1356,7 +1413,7 @@ uvc_error_t uvc_stream_start(
       libusb_set_iso_packet_lengths(transfer, endpoint_bytes_per_packet);
     }
   } else {
-    for (transfer_id = 0; transfer_id < LIBUVC_NUM_TRANSFER_BUFS;
+    for (transfer_id = 0; transfer_id < strmh->num_transfer_bufs;
         ++transfer_id) {
       transfer = libusb_alloc_transfer(0);
       strmh->transfers[transfer_id] = transfer;
@@ -1380,7 +1437,7 @@ uvc_error_t uvc_stream_start(
     pthread_create(&strmh->cb_thread, NULL, _uvc_user_caller, (void*) strmh);
   }
 
-  for (transfer_id = 0; transfer_id < LIBUVC_NUM_TRANSFER_BUFS;
+  for (transfer_id = 0; transfer_id < strmh->num_transfer_bufs;
       transfer_id++) {
     ret = libusb_submit_transfer(strmh->transfers[transfer_id]);
     if (ret != UVC_SUCCESS) {
@@ -1392,7 +1449,7 @@ uvc_error_t uvc_stream_start(
   if ( ret != UVC_SUCCESS && transfer_id >= 0 ) {
     int num_submitted = transfer_id;
 
-    for ( ; transfer_id < LIBUVC_NUM_TRANSFER_BUFS; transfer_id++) {
+    for ( ; transfer_id < strmh->num_transfer_bufs; transfer_id++) {
       free ( strmh->transfers[transfer_id]->buffer );
       libusb_free_transfer ( strmh->transfers[transfer_id]);
       strmh->transfers[transfer_id] = 0;
@@ -1653,18 +1710,18 @@ uvc_error_t uvc_stream_stop(uvc_stream_handle_t *strmh) {
   /* Attempt to cancel any running transfers, we can't free them just yet because they aren't
    *   necessarily completed but they will be free'd in _uvc_stream_callback().
    */
-  for(i=0; i < LIBUVC_NUM_TRANSFER_BUFS; i++) {
+  for(i=0; i < strmh->num_transfer_bufs; i++) {
     if(strmh->transfers[i] != NULL)
       libusb_cancel_transfer(strmh->transfers[i]);
   }
 
   /* Wait for transfers to complete/cancel */
   do {
-    for(i=0; i < LIBUVC_NUM_TRANSFER_BUFS; i++) {
+    for(i=0; i < strmh->num_transfer_bufs; i++) {
       if(strmh->transfers[i] != NULL)
         break;
     }
-    if(i == LIBUVC_NUM_TRANSFER_BUFS )
+    if(i == strmh->num_transfer_bufs )
       break;
     pthread_cond_wait(&strmh->cb_cond, &strmh->cb_mutex);
   } while(1);
@@ -1707,6 +1764,9 @@ void uvc_stream_close(uvc_stream_handle_t *strmh) {
 
   free(strmh->meta_outbuf);
   free(strmh->meta_holdbuf);
+
+  free(strmh->transfers);
+  free(strmh->transfer_bufs);
 
   pthread_cond_destroy(&strmh->cb_cond);
   pthread_mutex_destroy(&strmh->cb_mutex);

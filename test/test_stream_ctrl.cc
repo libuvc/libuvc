@@ -43,6 +43,9 @@ class StreamCtrlTest : public ::testing::Test {
     commit_error = 0;
     stream_if_.prev = &stream_if_;
     info_.stream_ifs = &stream_if_;
+    ctx_.num_transfer_bufs = LIBUVC_NUM_TRANSFER_BUFS;  /* as uvc_init() */
+    dev_.ctx = &ctx_;
+    devh_.dev = &dev_;
     devh_.info = &info_;
     ASSERT_EQ(Open(), UVC_SUCCESS);
   }
@@ -83,6 +86,8 @@ class StreamCtrlTest : public ::testing::Test {
   }
 
   uvc_streaming_interface_t stream_if_{};
+  uvc_context_t ctx_{};
+  uvc_device_t dev_{};
   uvc_device_info_t info_{};
   uvc_device_handle_t devh_{};
   uvc_stream_handle_t *strmh_ = nullptr;
@@ -152,6 +157,69 @@ TEST_F(StreamCtrlTest, OpenFailsIfTheCameraRefuses) {
 
   EXPECT_EQ(Open(), UVC_ERROR_PIPE);
   EXPECT_EQ(devh_.streams, nullptr);
+}
+
+/** Every transfer slot starts empty; uvc_stream_stop() relies on it. A
+ * sanitizer reports it if the arrays are shorter than the count. */
+static void ExpectEmptySlots(uvc_stream_handle_t *strmh, int count) {
+  ASSERT_EQ(strmh->num_transfer_bufs, count);
+  ASSERT_NE(strmh->transfers, nullptr);
+  ASSERT_NE(strmh->transfer_bufs, nullptr);
+  for (int i = 0; i < count; ++i) {
+    EXPECT_EQ(strmh->transfers[i], nullptr);
+    EXPECT_EQ(strmh->transfer_bufs[i], nullptr);
+  }
+}
+
+TEST_F(StreamCtrlTest, OpenTakesTheCompiledInTransferCount) {
+  ExpectEmptySlots(strmh_, LIBUVC_NUM_TRANSFER_BUFS);
+}
+
+TEST_F(StreamCtrlTest, OpenTakesTheContextTransferCount) {
+  Close();
+  ASSERT_EQ(uvc_set_num_transfer_bufs(&ctx_, 3), UVC_SUCCESS);
+
+  ASSERT_EQ(Open(), UVC_SUCCESS);
+  ExpectEmptySlots(strmh_, 3);
+}
+
+TEST_F(StreamCtrlTest, ContextRejectsFewerThanOneTransfer) {
+  EXPECT_EQ(uvc_set_num_transfer_bufs(&ctx_, 0), UVC_ERROR_INVALID_PARAM);
+  EXPECT_EQ(uvc_set_num_transfer_bufs(&ctx_, -1), UVC_ERROR_INVALID_PARAM);
+  EXPECT_EQ(ctx_.num_transfer_bufs, LIBUVC_NUM_TRANSFER_BUFS);
+}
+
+/** Changing the context leaves an open stream alone. */
+TEST_F(StreamCtrlTest, OpenStreamKeepsItsTransferCount) {
+  ASSERT_EQ(uvc_set_num_transfer_bufs(&ctx_, 3), UVC_SUCCESS);
+  ExpectEmptySlots(strmh_, LIBUVC_NUM_TRANSFER_BUFS);
+}
+
+/** Smaller then larger: a sanitizer reports it if the old arrays leak or
+ * the new ones are too short. */
+TEST_F(StreamCtrlTest, StreamTransferCountCanChange) {
+  ASSERT_EQ(uvc_stream_set_num_transfer_bufs(strmh_, 2), UVC_SUCCESS);
+  ExpectEmptySlots(strmh_, 2);
+
+  ASSERT_EQ(uvc_stream_set_num_transfer_bufs(strmh_, 7), UVC_SUCCESS);
+  ExpectEmptySlots(strmh_, 7);
+}
+
+TEST_F(StreamCtrlTest, StreamRejectsFewerThanOneTransfer) {
+  EXPECT_EQ(uvc_stream_set_num_transfer_bufs(strmh_, 0),
+            UVC_ERROR_INVALID_PARAM);
+  EXPECT_EQ(uvc_stream_set_num_transfer_bufs(strmh_, -1),
+            UVC_ERROR_INVALID_PARAM);
+  ExpectEmptySlots(strmh_, LIBUVC_NUM_TRANSFER_BUFS);
+}
+
+/** Its transfers are in flight, so the arrays must stay as they are. */
+TEST_F(StreamCtrlTest, RunningStreamKeepsItsTransferCount) {
+  strmh_->running = 1;
+  EXPECT_EQ(uvc_stream_set_num_transfer_bufs(strmh_, 2), UVC_ERROR_BUSY);
+  strmh_->running = 0;
+
+  ExpectEmptySlots(strmh_, LIBUVC_NUM_TRANSFER_BUFS);
 }
 
 }  // namespace
