@@ -735,7 +735,9 @@ TEST_F(DescriptorTest, VsMjpegFormatReportsFrameCount) {
  * the endpoint's extra bytes and the interface's extra is empty. They must
  * still be found. */
 TEST_F(DescriptorTest, VsDescriptorsAfterEndpointAreParsed) {
-  static const unsigned char extra[] = {
+  /* Not const: FreeBSD's libusb declares endpoint.extra as a plain
+   * uint8_t *, not the const unsigned char * of libusb-1.0. */
+  static unsigned char extra[] = {
     /* VS input header, bEndpointAddress 0x81 */
     0x0e, 0x24, 0x01, 0x01, 0x00, 0x00, 0x81, 0x00,
     0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
