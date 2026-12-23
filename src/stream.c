@@ -1231,6 +1231,15 @@ uvc_error_t uvc_stream_start(
     return UVC_ERROR_BUSY;
   }
 
+  /* Frames are numbered from 1 again, so forget the last run's: the polling
+   * thread only returns a frame whose number is higher than the last one it
+   * returned. The frame held from the last run is not returned either. A
+   * poller may still be waiting from that run, hence the lock. */
+  pthread_mutex_lock(&strmh->cb_mutex);
+  strmh->hold_seq = 0;
+  strmh->last_polled_seq = 0;
+  pthread_mutex_unlock(&strmh->cb_mutex);
+
   strmh->running = 1;
   strmh->seq = 1;
   strmh->fid = 0;
