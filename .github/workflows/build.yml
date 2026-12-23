@@ -138,6 +138,45 @@ jobs:
       - name: Check example was built
         run: test -x build/example
 
+  # FreeBSD has its own libusb in the base system, not libusb-1.0, and its
+  # libusb.h differs in places: the descriptors' extra fields, for one, are
+  # uint8_t * rather than const unsigned char *, which broke the 0.0.10
+  # tests there (#378). Build and run the unit tests against it.
+  build-freebsd:
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        # The newest release of each supported major version.
+        release: [ "14", "15" ]
+
+    name: freebsd ${{ matrix.release }}
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build and test
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: ${{ matrix.release }}
+          # Nothing needs to come back to the host.
+          copyback: false
+          # libusb is in base; only the build tools, jpeg and gtest are
+          # packages.
+          prepare: |
+            pkg install -y cmake ninja pkgconf jpeg-turbo googletest
+          run: |
+            set -eux
+            freebsd-version
+            cmake -B build -G Ninja \
+              -DBUILD_EXAMPLE=ON \
+              -DBUILD_TESTING=ON \
+              -DWARNINGS_AS_ERRORS=ON
+            cmake --build build
+            test -x build/example
+            ctest --test-dir build --output-on-failure
+
   # src/ctrl-gen.c and the control accessors in libuvc.h are generated from
   # standard-units.yaml by src/ctrl-gen.py. Regenerate them here so the
   # committed copies cannot drift from the generator or the YAML.

@@ -160,6 +160,7 @@ class NegotiationTest : public ::testing::Test {
     dev.ref = 2;  // The caller keeps one reference.
     auto *handle = static_cast<uvc_device_handle_t *>(std::malloc(sizeof(devh_)));
     *handle = devh_;
+    ASSERT_EQ(pthread_mutex_init(&handle->status_mutex, nullptr), 0);
     handle->dev = &dev;
     handle->info = static_cast<uvc_device_info_t *>(std::calloc(1, sizeof(info_)));
     handle->info->ctrl_if = info_.ctrl_if;
