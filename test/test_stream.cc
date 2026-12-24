@@ -18,6 +18,40 @@
 #include "libuvc/libuvc.h"
 #include "libuvc/libuvc_internal.h"
 
+/* Echo the probe request except for fields overridden by the test. */
+static unsigned char probe_request[48];
+static uvc_stream_ctrl_t probe_reply;
+static int claim_result, claims, transfers;
+
+extern "C" int LIBUSB_CALL libusb_detach_kernel_driver(libusb_device_handle *,
+                                                       int) {
+  return LIBUSB_ERROR_NOT_FOUND;
+}
+
+extern "C" int LIBUSB_CALL libusb_claim_interface(libusb_device_handle *, int) {
+  ++claims;
+  return claim_result;
+}
+
+extern "C" int LIBUSB_CALL libusb_control_transfer(
+    libusb_device_handle *, uint8_t, uint8_t request, uint16_t, uint16_t,
+    unsigned char *data, uint16_t length, unsigned int) {
+  ++transfers;
+  if (request == UVC_SET_CUR)
+    std::memcpy(probe_request, data, length);
+  else if (request == UVC_GET_CUR) {
+    std::memcpy(data, probe_request, length);
+    if (probe_reply.bFormatIndex)
+      data[2] = probe_reply.bFormatIndex;
+    if (probe_reply.bFrameIndex)
+      data[3] = probe_reply.bFrameIndex;
+    if (probe_reply.dwFrameInterval) {
+      INT_TO_DW(probe_reply.dwFrameInterval, data + 4);
+    }
+  } else  /* GET_MAX */
+    std::memset(data, 0xff, length);
+  return length;
+}
 extern "C" void _uvc_process_payload(uvc_stream_handle_t *strmh,
                                      uint8_t *payload, size_t payload_len);
 extern "C" void _uvc_populate_frame(uvc_stream_handle_t *strmh);
@@ -113,6 +147,178 @@ TEST(FrameFormatMatch, NullGuidDoesNotMatchAbstractFormats) {
               uvc_get_stream_ctrl_format_size(&devh, &ctrl, cf, 640, 480, 0))
         << "format " << cf;
   }
+}
+
+/** A device with two 1920x1080 YUYV frame descriptors: one lists 24 Hz and
+ * 24/1.001 Hz (libuvc/libuvc#297), the other has a range. */
+class FrameIntervalTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    static const uint8_t yuyv[16] = {'Y', 'U', 'Y', '2', 0x00, 0x00, 0x10, 0x00,
+                                     0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b,
+                                     0x71};
+
+    claims = transfers = 0;
+    probe_reply = {};
+    claim_result = LIBUSB_SUCCESS;
+    listed_.bFrameIndex = 1;
+    listed_.prev = &range_;
+    listed_.next = &range_;
+    listed_.wWidth = 1920;
+    listed_.wHeight = 1080;
+    listed_.intervals = intervals_;
+    listed_.dwDefaultFrameInterval = 416667;
+    listed_.parent = &format_;
+
+    range_.parent = &format_;
+    range_.bFrameIndex = 2;
+    range_.dwDefaultFrameInterval = 333666;
+    range_.prev = &listed_;
+    range_.wWidth = 1920;
+    range_.wHeight = 1080;
+    range_.dwMinFrameInterval = 133666;
+    range_.dwMaxFrameInterval = 333666;
+    range_.dwFrameIntervalStep = 100000;
+
+    format_.bFormatIndex = 3;
+    format_.prev = &format_;
+    format_.parent = &stream_if_;
+    std::memcpy(format_.guidFormat, yuyv, sizeof(yuyv));
+    format_.frame_descs = &listed_;
+
+    stream_if_.bInterfaceNumber = 4;
+    stream_if_.prev = &stream_if_;
+    stream_if_.format_descs = &format_;
+
+    info_.stream_ifs = &stream_if_;
+    devh_.info = &info_;
+  }
+
+  uvc_error_t Negotiate(const uvc_frame_desc_t *frame, uint32_t interval) {
+    return uvc_get_stream_ctrl_frame_desc(&devh_, &ctrl_, frame, interval);
+  }
+
+  uvc_stream_ctrl_t ctrl_{};
+  uint32_t intervals_[3] = {416667, 417083, 0};
+  uvc_frame_desc_t listed_{}, range_{};
+  uvc_format_desc_t format_{};
+  uvc_streaming_interface_t stream_if_{};
+  uvc_device_info_t info_{};
+  uvc_device_handle_t devh_{};
+};
+
+TEST_F(FrameIntervalTest, ListedIntervalMatchesExactly) {
+  EXPECT_EQ(Negotiate(&listed_, 416668), UVC_ERROR_INVALID_MODE);
+  EXPECT_EQ(Negotiate(&listed_, 333666), UVC_ERROR_INVALID_MODE);
+  EXPECT_EQ(Negotiate(&listed_, 400000), UVC_ERROR_INVALID_MODE);
+  EXPECT_EQ(claims, 0);
+  EXPECT_EQ(transfers, 0);
+}
+
+TEST_F(FrameIntervalTest, RangeMatchesItsSteps) {
+  EXPECT_EQ(Negotiate(&range_, 133667), UVC_ERROR_INVALID_MODE);
+  EXPECT_EQ(Negotiate(&range_, 133665), UVC_ERROR_INVALID_MODE);
+  EXPECT_EQ(Negotiate(&range_, 433666), UVC_ERROR_INVALID_MODE);
+  EXPECT_EQ(Negotiate(&range_, 200000), UVC_ERROR_INVALID_MODE);
+  EXPECT_EQ(claims, 0);
+  EXPECT_EQ(transfers, 0);
+  EXPECT_EQ(Negotiate(&range_, 133666), UVC_SUCCESS);
+  EXPECT_EQ(Negotiate(&range_, 233666), UVC_SUCCESS);
+  EXPECT_EQ(Negotiate(&range_, 333666), UVC_SUCCESS);
+
+  range_.dwFrameIntervalStep = 0;
+  EXPECT_EQ(Negotiate(&range_, 133667), UVC_SUCCESS);
+  EXPECT_EQ(ctrl_.dwFrameInterval, 133667u);
+}
+
+TEST_F(FrameIntervalTest, ZeroUsesTheSelectedDescriptorsDefault) {
+  const auto *second = uvc_get_format_descs(&devh_)->frame_descs->next;
+  ASSERT_EQ(Negotiate(second, 0), UVC_SUCCESS);
+  EXPECT_EQ(ctrl_.bInterfaceNumber, 4);
+  EXPECT_EQ(ctrl_.bFormatIndex, 3);
+  EXPECT_EQ(ctrl_.bFrameIndex, 2);
+  EXPECT_EQ(ctrl_.dwFrameInterval, 333666u);
+  EXPECT_EQ(claims, 1);
+  EXPECT_EQ(transfers, 3);
+}
+
+/** The camera is asked for the interval given, not for the default one. */
+TEST_F(FrameIntervalTest, NegotiatesTheIntervalAskedFor) {
+  /* 0 is the default, 416667 */
+  const uint32_t asked_and_sent[][2] = {
+      {417083, 417083}, {416667, 416667}, {0, 416667}};
+
+  for (const auto &interval : asked_and_sent) {
+    std::memset(probe_request, 0, sizeof(probe_request));
+    EXPECT_EQ(Negotiate(&listed_, interval[0]), UVC_SUCCESS);
+    EXPECT_EQ(DW_TO_UINT32(probe_request + 4), interval[1]);
+    EXPECT_EQ(ctrl_.dwFrameInterval, interval[1]);
+  }
+}
+
+TEST_F(FrameIntervalTest, ReturnsTheCamerasInterval) {
+  probe_reply.dwFrameInterval = 417083;
+  ASSERT_EQ(Negotiate(&listed_, 416667), UVC_SUCCESS);
+  EXPECT_EQ(DW_TO_UINT32(probe_request + 4), 416667u);
+  EXPECT_EQ(ctrl_.dwFrameInterval, 417083u);
+}
+
+TEST_F(FrameIntervalTest, RejectsChangedFormat) {
+  probe_reply.bFormatIndex = 4;
+  EXPECT_EQ(Negotiate(&listed_, 416667), UVC_ERROR_INVALID_MODE);
+}
+
+TEST_F(FrameIntervalTest, RejectsChangedFrame) {
+  probe_reply.bFrameIndex = 2;
+  EXPECT_EQ(Negotiate(&listed_, 416667), UVC_ERROR_INVALID_MODE);
+}
+
+TEST_F(FrameIntervalTest, NullFrameDoesNotTouchUsb) {
+  EXPECT_EQ(Negotiate(nullptr, 0), UVC_ERROR_INVALID_PARAM);
+  EXPECT_EQ(claims, 0);
+  EXPECT_EQ(transfers, 0);
+}
+
+TEST_F(FrameIntervalTest, ClaimFailureStopsDescriptorNegotiation) {
+  claim_result = LIBUSB_ERROR_BUSY;
+  EXPECT_EQ(Negotiate(&listed_, 0), UVC_ERROR_BUSY);
+  EXPECT_EQ(claims, 1);
+  EXPECT_EQ(transfers, 0);
+}
+
+TEST_F(FrameIntervalTest, LegacyNoMatchDoesNotTouchUsb) {
+  EXPECT_EQ(uvc_get_stream_ctrl_format_size(&devh_, &ctrl_,
+                UVC_FRAME_FORMAT_YUYV, 1920, 720, 0), UVC_ERROR_INVALID_MODE);
+  EXPECT_EQ(uvc_get_stream_ctrl_format_size(&devh_, &ctrl_,
+                UVC_FRAME_FORMAT_YUYV, 1920, 1080, 10), UVC_ERROR_INVALID_MODE);
+  EXPECT_EQ(claims, 0);
+  EXPECT_EQ(transfers, 0);
+}
+
+TEST_F(FrameIntervalTest, ClaimFailureStopsLegacyNegotiation) {
+  claim_result = LIBUSB_ERROR_BUSY;
+  EXPECT_EQ(uvc_get_stream_ctrl_format_size(&devh_, &ctrl_,
+                UVC_FRAME_FORMAT_YUYV, 1920, 1080, 0), UVC_ERROR_BUSY);
+  EXPECT_EQ(claims, 1);
+  EXPECT_EQ(transfers, 0);
+  EXPECT_EQ(ctrl_.dwFrameInterval, 0u);
+}
+
+TEST_F(FrameIntervalTest, LegacyZeroUsesFirstListedInterval) {
+  EXPECT_EQ(uvc_get_stream_ctrl_format_size(&devh_, &ctrl_,
+                UVC_FRAME_FORMAT_YUYV, 1920, 1080, 0), UVC_SUCCESS);
+  EXPECT_EQ(claims, 1);
+  EXPECT_EQ(transfers, 3);
+  EXPECT_EQ(ctrl_.dwFrameInterval, 416667u);
+}
+
+TEST_F(FrameIntervalTest, LegacyProbesOnlyTheMatchingRange) {
+  range_.dwFrameIntervalStep = 0;
+  EXPECT_EQ(uvc_get_stream_ctrl_format_size(&devh_, &ctrl_,
+                UVC_FRAME_FORMAT_YUYV, 1920, 1080, 30), UVC_SUCCESS);
+  EXPECT_EQ(transfers, 3);
+  EXPECT_EQ(ctrl_.bFrameIndex, 2);
+  EXPECT_EQ(ctrl_.dwFrameInterval, 333333u);
 }
 
 /* The PTS and SCR flags announce fields that follow the two-byte header, but
