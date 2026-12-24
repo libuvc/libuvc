@@ -289,10 +289,10 @@ static libusb_endpoint_descriptor Endpoint(uint8_t address, uint8_t type,
  * the video one. Its companion's wBytesPerInterval, 0 for bulk, was taken for
  * the video endpoint's, so the altsetting looked like it had no bandwidth. */
 TEST(EndpointBytesPerPacket, SuperSpeedCompanionIsTheVideoEndpoints) {
-  static const unsigned char still_companion[] = {0x06, 0x30, 0x00, 0x00,
+  static unsigned char still_companion[] = {0x06, 0x30, 0x00, 0x00,
                                                   0x00, 0x00};
   /* bMaxBurst 2, wBytesPerInterval 3072 */
-  static const unsigned char video_companion[] = {0x06, 0x30, 0x02, 0x00,
+  static unsigned char video_companion[] = {0x06, 0x30, 0x02, 0x00,
                                                   0x00, 0x0c};
   libusb_endpoint_descriptor endpoints[] = {
       Endpoint(0x82, LIBUSB_TRANSFER_TYPE_BULK, 1024),
