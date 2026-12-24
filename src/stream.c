@@ -1619,13 +1619,19 @@ uvc_error_t uvc_stream_get_frame(uvc_stream_handle_t *strmh,
   time_t add_nsecs;
   struct timespec ts;
 
-  if (!strmh->running)
-    return UVC_ERROR_INVALID_PARAM;
-
-  if (strmh->user_cb)
-    return UVC_ERROR_CALLBACK_EXISTS;
-
   pthread_mutex_lock(&strmh->cb_mutex);
+
+  /* uvc_stream_stop() wakes the pollers one last time. One that doesn't see
+   * here that the stream was stopped may miss that, and wait for ever. */
+  if (!strmh->running) {
+    pthread_mutex_unlock(&strmh->cb_mutex);
+    return UVC_ERROR_INVALID_PARAM;
+  }
+
+  if (strmh->user_cb) {
+    pthread_mutex_unlock(&strmh->cb_mutex);
+    return UVC_ERROR_CALLBACK_EXISTS;
+  }
 
   if (strmh->last_polled_seq < strmh->hold_seq) {
     _uvc_populate_frame(strmh);

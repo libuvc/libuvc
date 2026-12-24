@@ -11,7 +11,9 @@
  */
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cstring>
+#include <future>
 #include <memory>
 #include <vector>
 
@@ -462,6 +464,26 @@ TEST(PopulateFrame, SourceIsTheDeviceHandle) {
   EXPECT_NE(strmh->frame.source, nullptr);
   EXPECT_EQ(strmh->frame.width, 4u);
   free(strmh->frame.data);
+}
+
+/* A poll looked whether the stream was running before it took the lock. If it
+ * then got the lock only after uvc_stream_stop(), nothing woke it any more. The
+ * time limit can't make this test fail, only miss a missing lock. */
+TEST(StreamPoll, SeesAStopWhileWaitingForTheLock) {
+  StreamFixture f;
+  uvc_stream_handle_t *strmh = f.handle();
+  uvc_frame_t *frame = nullptr;
+  strmh->running = 1;
+
+  pthread_mutex_lock(&strmh->cb_mutex);
+  auto poll = std::async(std::launch::async, uvc_stream_get_frame, strmh,
+                         &frame, -1);
+  EXPECT_EQ(poll.wait_for(std::chrono::milliseconds(100)),
+            std::future_status::timeout);
+  strmh->running = 0;
+  pthread_mutex_unlock(&strmh->cb_mutex);
+
+  EXPECT_EQ(poll.get(), UVC_ERROR_INVALID_PARAM);
 }
 
 }  // namespace
