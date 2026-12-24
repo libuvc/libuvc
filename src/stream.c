@@ -1245,6 +1245,9 @@ uvc_error_t uvc_stream_start(
   strmh->fid = 0;
   strmh->pts = 0;
   strmh->last_scr = 0;
+  /* Drop what the last run got of a frame it was stopped in the middle of. */
+  strmh->got_bytes = 0;
+  strmh->meta_got_bytes = 0;
 
   frame_desc = uvc_find_frame_desc_stream(strmh, ctrl->bFormatIndex, ctrl->bFrameIndex);
   if (!frame_desc) {

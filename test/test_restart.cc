@@ -125,27 +125,37 @@ class RestartTest : public ::testing::Test {
     cancellers.clear();
   }
 
-  /** The camera sends a whole frame, every byte @p fill, in one payload. */
-  void SendFrame(uint8_t fill) {
+  /** The camera sends @p bytes of image data, every byte @p fill, in one
+   * payload, ending the frame if @p eof. @p meta bytes of metadata, every
+   * byte @p fill too, follow the two-byte header if given. */
+  void SendPayload(uint8_t fill, size_t bytes, bool eof, size_t meta = 0) {
     struct libusb_transfer *transfer = strmh_.transfers[0];
     ASSERT_NE(transfer, nullptr);
-    transfer->buffer[0] = 2;
-    transfer->buffer[1] = UVC_STREAM_EOH | UVC_STREAM_EOF | fid_;
-    std::memset(transfer->buffer + 2, fill, kFrameBytes);
-    transfer->actual_length = 2 + kFrameBytes;
+    transfer->buffer[0] = static_cast<uint8_t>(2 + meta);
+    transfer->buffer[1] = UVC_STREAM_EOH | (eof ? UVC_STREAM_EOF : 0) | fid_;
+    std::memset(transfer->buffer + 2, fill, meta + bytes);
+    transfer->actual_length = static_cast<int>(2 + meta + bytes);
     transfer->status = LIBUSB_TRANSFER_COMPLETED;
     transfer->callback(transfer);
-    fid_ ^= UVC_STREAM_FID;
+    if (eof)
+      fid_ ^= UVC_STREAM_FID;
   }
 
-  /** Poll without waiting: the frame's first byte, or -1 without a frame. */
+  /** The camera sends a whole frame, every byte @p fill, in one payload. */
+  void SendFrame(uint8_t fill) { SendPayload(fill, kFrameBytes, true); }
+
+  /** Poll without waiting: the frame's first byte, or -1 without a frame.
+   * A frame must be whole and of a single fill. */
   int Poll() {
     uvc_frame_t *frame = nullptr;
     EXPECT_EQ(uvc_stream_get_frame(&strmh_, &frame, -1), UVC_SUCCESS);
     if (!frame)
       return -1;
+    const uint8_t *data = static_cast<uint8_t *>(frame->data);
     EXPECT_EQ(frame->data_bytes, kFrameBytes);
-    return static_cast<uint8_t *>(frame->data)[0];
+    EXPECT_EQ(std::vector<uint8_t>(data, data + frame->data_bytes),
+              std::vector<uint8_t>(frame->data_bytes, data[0]));
+    return data[0];
   }
 
   uvc_frame_desc_t frame_{};
@@ -196,6 +206,35 @@ TEST_F(RestartTest, PollingDoesNotGetTheLastRunsFrame) {
   ASSERT_EQ(Start(), UVC_SUCCESS);
   EXPECT_EQ(Poll(), -1);
   SendFrame(0x20);
+  EXPECT_EQ(Poll(), 0x20);
+}
+
+/** A stop in the middle of a frame left its first half in the frame buffer,
+ * and the next run's first frame was written after it. Its metadata too. */
+TEST_F(RestartTest, HalfFrameIsNotContinuedByTheNextRun) {
+  ASSERT_EQ(Start(), UVC_SUCCESS);
+  SendPayload(0x10, kFrameBytes / 2, false, 4);
+  Stop();
+
+  ASSERT_EQ(Start(), UVC_SUCCESS);
+  SendPayload(0x20, kFrameBytes, true, 4);
+  EXPECT_EQ(Poll(), 0x20);
+  ASSERT_EQ(strmh_.frame.metadata_bytes, 4u);
+  EXPECT_EQ(static_cast<uint8_t *>(strmh_.frame.metadata)[0], 0x20);
+}
+
+/** If the next run's first frame has the other frame ID, the half frame
+ * from the last run used to be returned as a frame of its own. */
+TEST_F(RestartTest, HalfFrameIsNotReturnedByTheNextRun) {
+  ASSERT_EQ(Start(), UVC_SUCCESS);
+  SendPayload(0x10, kFrameBytes / 2, false);
+  Stop();
+
+  ASSERT_EQ(Start(), UVC_SUCCESS);
+  fid_ = UVC_STREAM_FID;
+  SendPayload(0x20, kFrameBytes / 2, false);
+  EXPECT_EQ(Poll(), -1);
+  SendPayload(0x20, kFrameBytes / 2, true);
   EXPECT_EQ(Poll(), 0x20);
 }
 
