@@ -1167,7 +1167,10 @@ uvc_error_t uvc_stream_open_ctrl(uvc_device_handle_t *devh, uvc_stream_handle_t 
   strmh->num_transfer_bufs = devh->dev->ctx->num_transfer_bufs;
   strmh->transfers = calloc(strmh->num_transfer_bufs, sizeof(*strmh->transfers));
   strmh->transfer_bufs = calloc(strmh->num_transfer_bufs, sizeof(*strmh->transfer_bufs));
-  if (!strmh->transfers || !strmh->transfer_bufs) {
+  strmh->meta_outbuf = malloc( LIBUVC_XFER_META_BUF_SIZE );
+  strmh->meta_holdbuf = malloc( LIBUVC_XFER_META_BUF_SIZE );
+  if (!strmh->transfers || !strmh->transfer_bufs ||
+      !strmh->meta_outbuf || !strmh->meta_holdbuf) {
     ret = UVC_ERROR_NO_MEM;
     goto fail;
   }
@@ -1182,14 +1185,6 @@ uvc_error_t uvc_stream_open_ctrl(uvc_device_handle_t *devh, uvc_stream_handle_t 
 
   // Set up the streaming status and data space
   strmh->running = 0;
-
-  strmh->meta_outbuf = malloc( LIBUVC_XFER_META_BUF_SIZE );
-  strmh->meta_holdbuf = malloc( LIBUVC_XFER_META_BUF_SIZE );
-  if (!strmh->meta_outbuf || !strmh->meta_holdbuf) {
-    uvc_release_if(strmh->devh, strmh->stream_if->bInterfaceNumber);
-    ret = UVC_ERROR_NO_MEM;
-    goto fail;
-  }
 
   DL_APPEND(devh->streams, strmh);
 
@@ -1210,46 +1205,6 @@ fail:
   }
   UVC_EXIT(ret);
   return ret;
-}
-
-/** @brief Set how many transfers this stream queues at once
- * @ingroup streaming
- *
- * Overrides, for this stream, the count it took from its context when it was
- * opened (see uvc_set_num_transfer_bufs()). Takes effect on the next
- * uvc_stream_start().
- *
- * @param strmh UVC stream, opened and not running
- * @param num_bufs Number of transfers, at least 1
- * @return UVC_SUCCESS, UVC_ERROR_INVALID_PARAM if @p num_bufs is below 1,
- *         UVC_ERROR_BUSY if the stream is running, or UVC_ERROR_NO_MEM
- */
-uvc_error_t uvc_stream_set_num_transfer_bufs(uvc_stream_handle_t *strmh, int num_bufs) {
-  struct libusb_transfer **transfers;
-  uint8_t **transfer_bufs;
-
-  if (num_bufs < 1)
-    return UVC_ERROR_INVALID_PARAM;
-  if (strmh->running)
-    return UVC_ERROR_BUSY;
-
-  transfers = calloc(num_bufs, sizeof(*transfers));
-  transfer_bufs = calloc(num_bufs, sizeof(*transfer_bufs));
-  if (!transfers || !transfer_bufs) {
-    free(transfers);
-    free(transfer_bufs);
-    return UVC_ERROR_NO_MEM;
-  }
-
-  /* A stopped stream has no transfers left: uvc_stream_stop() waits for
-   * _uvc_stream_callback() to free every one of them. */
-  free(strmh->transfers);
-  free(strmh->transfer_bufs);
-  strmh->transfers = transfers;
-  strmh->transfer_bufs = transfer_bufs;
-  strmh->num_transfer_bufs = num_bufs;
-
-  return UVC_SUCCESS;
 }
 
 /** Begin streaming video from the stream into the callback function.

@@ -218,8 +218,7 @@ typedef struct uvc_device_info {
   transfers. A better approach may be to make the transfer thread FIFO
   scheduled (if we have root).
   Default number of transfer buffers can be overwritten by defining
-  this macro, and at run time with uvc_set_num_transfer_bufs() and
-  uvc_stream_set_num_transfer_bufs().
+  this macro, and at run time with uvc_set_num_transfer_bufs().
  */
 #ifndef LIBUVC_NUM_TRANSFER_BUFS
 #if defined(__APPLE__) && defined(__MACH__)
@@ -279,9 +278,8 @@ struct uvc_stream_handle {
   uint32_t last_polled_seq;
   uvc_frame_callback_t *user_cb;
   void *user_ptr;
-  /** Number of entries in transfers[] and transfer_bufs[]. Set at open from
-   * the context default, changed with uvc_stream_set_num_transfer_bufs()
-   * while the stream is stopped. */
+  /** Number of entries in transfers[] and transfer_bufs[], taken from the
+   * context when the stream is opened. */
   int num_transfer_bufs;
   struct libusb_transfer **transfers;
   uint8_t **transfer_bufs;

@@ -105,22 +105,26 @@ uvc_error_t uvc_init(uvc_context_t **pctx, struct libusb_context *usb_ctx) {
   uvc_error_t ret = UVC_SUCCESS;
   uvc_context_t *ctx = calloc(1, sizeof(*ctx));
 
+  if (!ctx) {
+    *pctx = NULL;
+    return UVC_ERROR_NO_MEM;
+  }
+
   if (usb_ctx == NULL) {
     ret = libusb_init(&ctx->usb_ctx);
     ctx->own_usb_ctx = 1;
     if (ret != UVC_SUCCESS) {
       free(ctx);
-      ctx = NULL;
+      *pctx = NULL;
+      return ret;
     }
   } else {
     ctx->own_usb_ctx = 0;
     ctx->usb_ctx = usb_ctx;
   }
 
-  if (ctx != NULL) {
-    ctx->num_transfer_bufs = LIBUVC_NUM_TRANSFER_BUFS;
-    *pctx = ctx;
-  }
+  ctx->num_transfer_bufs = LIBUVC_NUM_TRANSFER_BUFS;
+  *pctx = ctx;
 
   return ret;
 }
@@ -130,7 +134,7 @@ uvc_error_t uvc_init(uvc_context_t **pctx, struct libusb_context *usb_ctx) {
  *
  * Applies to streams opened on this context afterwards, including those
  * opened by uvc_start_streaming(). Streams already open keep their count;
- * use uvc_stream_set_num_transfer_bufs() to change one of those.
+ * To give streams different counts, call this before opening each one.
  *
  * Each transfer has its own buffer of up to one frame (isochronous) or
  * dwMaxPayloadTransferSize bytes (bulk), so a lower count uses less memory

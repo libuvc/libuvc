@@ -34,9 +34,8 @@ defaults when unset:
   as is common on Android, lower it, e.g. `cmake .. -DLIBUVC_PACKETS_PER_TRANSFER_MAX=8`.
 - `LIBUVC_NUM_TRANSFER_BUFS` (default 100, 20 on macOS): number of transfers queued at once.
   This is only the default: `uvc_set_num_transfer_bufs()` changes it at run time for the
-  streams a context opens afterwards, and `uvc_stream_set_num_transfer_bufs()` for one stream
-  before it starts. Fewer transfers use less memory, which helps where it is scarce (e.g.
-  Android without root).
+  streams a context opens afterwards. Fewer transfers use less memory, which helps where it
+  is scarce (e.g. Android without root).
 
 ## Examples
 
