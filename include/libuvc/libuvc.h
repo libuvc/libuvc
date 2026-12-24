@@ -623,6 +623,12 @@ uvc_error_t uvc_get_stream_ctrl_format_size(
     int fps
     );
 
+uvc_error_t uvc_get_stream_ctrl_frame_desc(
+    uvc_device_handle_t *devh,
+    uvc_stream_ctrl_t *ctrl,
+    const uvc_frame_desc_t *frame,
+    uint32_t interval);
+
 uvc_error_t uvc_get_still_ctrl_format_size(
     uvc_device_handle_t *devh,
     uvc_stream_ctrl_t *ctrl,
