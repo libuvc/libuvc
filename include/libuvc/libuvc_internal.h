@@ -49,26 +49,31 @@
     (out) = dl_nth_p; \
   } while (0);
 
-#ifdef UVC_DEBUGGING
-#include <libgen.h>
-#ifdef __ANDROID__
-#include <android/log.h>
-#define UVC_DEBUG(format, ...) __android_log_print(ANDROID_LOG_DEBUG, "libuvc", "[%s:%d/%s] " format "\n", basename(__FILE__), __LINE__, __FUNCTION__, ##__VA_ARGS__)
-#define UVC_ENTER() __android_log_print(ANDROID_LOG_DEBUG, "libuvc", "[%s:%d] begin %s\n", basename(__FILE__), __LINE__, __FUNCTION__)
-#define UVC_EXIT(code) __android_log_print(ANDROID_LOG_DEBUG, "libuvc", "[%s:%d] end %s (%d)\n", basename(__FILE__), __LINE__, __FUNCTION__, code)
-#define UVC_EXIT_VOID() __android_log_print(ANDROID_LOG_DEBUG, "libuvc", "[%s:%d] end %s\n", basename(__FILE__), __LINE__, __FUNCTION__)
+/* Debug logging is always compiled in, and switched on and off at run time
+ * with uvc_log_set_enabled(). The check is done before the arguments are
+ * evaluated, so a disabled log costs one load and one branch. */
+#if defined(__GNUC__) && !defined(_WIN32)
+#define UVC_INTERNAL __attribute__((visibility("hidden")))
+#define UVC_PRINTF_FORMAT(fmt, args) __attribute__((format(printf, fmt, args)))
 #else
-#define UVC_DEBUG(format, ...) fprintf(stderr, "[%s:%d/%s] " format "\n", basename(__FILE__), __LINE__, __FUNCTION__, ##__VA_ARGS__)
-#define UVC_ENTER() fprintf(stderr, "[%s:%d] begin %s\n", basename(__FILE__), __LINE__, __FUNCTION__)
-#define UVC_EXIT(code) fprintf(stderr, "[%s:%d] end %s (%d)\n", basename(__FILE__), __LINE__, __FUNCTION__, code)
-#define UVC_EXIT_VOID() fprintf(stderr, "[%s:%d] end %s\n", basename(__FILE__), __LINE__, __FUNCTION__)
+#define UVC_INTERNAL
+#define UVC_PRINTF_FORMAT(fmt, args)
 #endif
-#else
-#define UVC_DEBUG(format, ...) do {} while (0)
-#define UVC_ENTER() do {} while (0)
-#define UVC_EXIT_VOID() do {} while (0)
-#define UVC_EXIT(code) do {} while (0)
-#endif
+
+extern UVC_INTERNAL volatile int uvc_log_enabled;
+
+UVC_INTERNAL void uvc_log(const char *filename, unsigned line, const char *function,
+                          const char *format, ...) UVC_PRINTF_FORMAT(4, 5);
+
+#define UVC_LOG(...) do { \
+    if (uvc_log_enabled) \
+      uvc_log(__FILE__, __LINE__, __FUNCTION__, __VA_ARGS__); \
+  } while (0)
+
+#define UVC_DEBUG(...)  UVC_LOG(__VA_ARGS__)
+#define UVC_ENTER()     UVC_LOG("Entering")
+#define UVC_EXIT(code)  UVC_LOG("Ending: %d", (int) (code))
+#define UVC_EXIT_VOID() UVC_LOG("Ending")
 
 /** Video interface subclass code (A.2) */
 enum uvc_int_subclass_code {

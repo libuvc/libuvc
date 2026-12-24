@@ -835,6 +835,20 @@ uvc_error_t uvc_mjpeg2rgb(uvc_frame_t *in, uvc_frame_t *out);
 uvc_error_t uvc_mjpeg2gray(uvc_frame_t *in, uvc_frame_t *out);
 #endif
 
+/** @brief Receives one formatted libuvc debug message
+ * @ingroup init
+ *
+ * @param filename Source file that emitted the message
+ * @param line Line in that file
+ * @param function Function that emitted the message
+ * @param log The message, already formatted, without a trailing newline
+ */
+typedef void (uvc_log_func_t)(const char *filename, unsigned line, const char *function, const char *log);
+
+void uvc_log_set_function(uvc_log_func_t *func);
+void uvc_log_set_enabled(int enabled);
+int uvc_log_is_enabled(void);
+
 #ifdef __cplusplus
 }
 #endif

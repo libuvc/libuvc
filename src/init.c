@@ -70,6 +70,11 @@ YUV stream from a UVC device such as a standard webcam.
 \include example.c
 
 */
+#include <stdarg.h>
+
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 
 /**
  * @defgroup init Library initialization/deinitialization
@@ -160,6 +165,97 @@ void uvc_start_handler_thread(uvc_context_t *ctx) {
   if (ctx->own_usb_ctx) {
     ctx->kill_handler_thread = 0;
     pthread_create(&ctx->handler_thread, NULL, _uvc_handle_events, (void*) ctx);
+  }
+}
+
+
+#ifdef UVC_DEBUGGING
+#define UVC_LOG_ENABLED_DEFAULT 1
+#else
+#define UVC_LOG_ENABLED_DEFAULT 0
+#endif
+
+/** @internal Whether debug messages are emitted; read by UVC_DEBUG() */
+volatile int uvc_log_enabled = UVC_LOG_ENABLED_DEFAULT;
+static uvc_log_func_t *volatile uvc_log_func = NULL;
+#define UVC_LOG_LINE_MAX_LEN 1024
+
+/** @brief Send libuvc's debug messages to a function of your own
+ * @ingroup init
+ *
+ * By default, messages go to logcat on Android and to stderr elsewhere.
+ * Installing a function does not enable logging: call uvc_log_set_enabled()
+ * as well, unless libuvc was built with ENABLE_UVC_DEBUGGING, which enables
+ * it from the start.
+ *
+ * The function may be called from any thread, including libuvc's event
+ * handler thread, so it must be thread-safe. Set it before opening devices.
+ *
+ * @param func Function that receives each message, or NULL to restore the
+ *   default output
+ */
+void uvc_log_set_function(uvc_log_func_t *func) {
+  uvc_log_func = func;
+}
+
+/** @brief Turn libuvc's debug messages on or off
+ * @ingroup init
+ *
+ * Logging is off by default, or on if libuvc was built with
+ * ENABLE_UVC_DEBUGGING. While it is off, debug messages are not formatted,
+ * so leaving logging compiled in costs little.
+ *
+ * @param enabled Nonzero to emit debug messages, zero to discard them
+ */
+void uvc_log_set_enabled(int enabled) {
+  uvc_log_enabled = enabled ? 1 : 0;
+}
+
+/** @brief Whether libuvc's debug messages are currently on
+ * @ingroup init
+ *
+ * @return 1 if debug messages are emitted, 0 otherwise
+ */
+int uvc_log_is_enabled(void) {
+  return uvc_log_enabled;
+}
+
+/** @internal Last path component, for both '/' and '\\' separators. Unlike
+ * POSIX basename(), it never modifies its argument and exists on Windows. */
+static const char *uvc_log_basename(const char *path) {
+  const char *base = path;
+  const char *p;
+
+  for (p = path; *p; p++) {
+    if (*p == '/' || *p == '\\')
+      base = p + 1;
+  }
+  return base;
+}
+
+/** @internal Format a debug message and pass it to the log function.
+ * Called through UVC_DEBUG() and friends, which check uvc_log_enabled first.
+ */
+void uvc_log(const char *filename, unsigned line, const char *function,
+             const char *format, ...) {
+  char buf_line[UVC_LOG_LINE_MAX_LEN];
+  uvc_log_func_t *func = uvc_log_func;
+  va_list args;
+
+  va_start(args, format);
+  vsnprintf(buf_line, sizeof(buf_line), format, args);
+  va_end(args);
+
+  if (func) {
+    func(filename, line, function, buf_line);
+  } else {
+#ifdef __ANDROID__
+    __android_log_print(ANDROID_LOG_DEBUG, "libuvc", "[%s:%u] %s - %s",
+                        uvc_log_basename(filename), line, function, buf_line);
+#else
+    fprintf(stderr, "[%s:%u] %s - %s\n",
+            uvc_log_basename(filename), line, function, buf_line);
+#endif
   }
 }
 
