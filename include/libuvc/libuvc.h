@@ -513,7 +513,19 @@ typedef struct uvc_frame {
   size_t metadata_bytes;
 } uvc_frame_t;
 
+/** Stream setup flag: if the stream ends without being stopped, e.g. because
+ * the camera was unplugged, call the callback one last time, with a NULL frame.
+ *
+ * The stream must still be stopped or closed then, but not from inside the
+ * callback: stopping waits for the callback to return.
+ * @ingroup streaming
+ */
+#define UVC_STREAM_NOTIFY_LOSS 0x02
+
 /** A callback function to handle incoming assembled UVC frames
+ *
+ * If the stream was started with UVC_STREAM_NOTIFY_LOSS, @p frame is NULL in
+ * the last call after the stream ended without being stopped.
  * @ingroup streaming
  */
 typedef void(uvc_frame_callback_t)(struct uvc_frame *frame, void *user_ptr);

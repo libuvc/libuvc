@@ -261,6 +261,10 @@ struct uvc_stream_handle {
 
   /** if true, stream is running (streaming video to host) */
   uint8_t running;
+  /** Set if a running stream has no transfer left, so no frame can follow */
+  uint8_t lost;
+  /** Whether to tell user_cb about that (UVC_STREAM_NOTIFY_LOSS) */
+  uint8_t notify_loss;
   /** Current control block */
   struct uvc_stream_ctrl cur_ctrl;
 
