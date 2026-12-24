@@ -212,12 +212,27 @@ TEST_F(NegotiationTest, CloseWithoutStartingReleasesControlLast) {
   EXPECT_EQ(camera.operations, (Operations{{'R', 1}, {'A', 1}, {'R', 0}, {'A', 0}, {'C', 0}}));
 }
 
-TEST_F(NegotiationTest, CloseReleasesClaimsAfterNoMatchingInterval) {
+TEST_F(NegotiationTest, CloseReleasesEveryNegotiatedInterfaceControlLast) {
   info_.ctrl_if.bInterfaceNumber = 2;
   devh_.claimed = 1u << 2;  // VideoControl, claimed at open.
+
+  // A second interface, numbered above VideoControl, is the only one at 60 fps.
+  uint32_t intervals[2] = {166666, 0};
+  uvc_frame_desc_t frame = frame_;
+  uvc_format_desc_t format = format_;
+  frame.prev = &frame;
+  frame.parent = &format;
+  frame.intervals = intervals;
+  format.prev = &format;
+  format.parent = &second_if_;
+  format.frame_descs = &frame;
   AddSecondInterface();
   second_if_.bInterfaceNumber = 30;
-  ASSERT_EQ(Negotiate(60), UVC_ERROR_INVALID_MODE);
+  second_if_.format_descs = &format;
+
+  ASSERT_EQ(Negotiate(30), UVC_SUCCESS);
+  camera.set_cur = LIBUSB_ERROR_PIPE;  // A refused probe keeps its claim.
+  ASSERT_EQ(Negotiate(60), UVC_ERROR_PIPE);
   Close();
   EXPECT_EQ(camera.operations, (Operations{{'R', 1}, {'A', 1}, {'R', 30}, {'A', 30},
                                            {'R', 2}, {'A', 2}, {'C', 0}}));
