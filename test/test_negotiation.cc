@@ -135,6 +135,9 @@ class NegotiationTest : public ::testing::Test {
     stream_if_.format_descs = &format_;
 
     info_.stream_ifs = &stream_if_;
+    ctx_.num_transfer_bufs = LIBUVC_NUM_TRANSFER_BUFS;  /* as uvc_init() */
+    dev_.ctx = &ctx_;
+    devh_.dev = &dev_;
     devh_.info = &info_;
   }
 
@@ -173,6 +176,8 @@ class NegotiationTest : public ::testing::Test {
   uvc_format_desc_t format_{};
   uvc_streaming_interface_t stream_if_{}, second_if_{};
   uvc_device_info_t info_{};
+  uvc_context_t ctx_{};
+  uvc_device_t dev_{};
   uvc_device_handle_t devh_{};
   uvc_stream_ctrl_t ctrl_{};
 };
