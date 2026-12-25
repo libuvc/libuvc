@@ -100,6 +100,12 @@ class RestartTest : public ::testing::Test {
     strmh_.holdbuf = holdbuf_.data();
     strmh_.meta_outbuf = meta_outbuf_.data();
     strmh_.meta_holdbuf = meta_holdbuf_.data();
+    /* As uvc_stream_open_ctrl() does with the context default. */
+    transfers_.resize(LIBUVC_NUM_TRANSFER_BUFS);
+    transfer_bufs_.resize(LIBUVC_NUM_TRANSFER_BUFS);
+    strmh_.num_transfer_bufs = LIBUVC_NUM_TRANSFER_BUFS;
+    strmh_.transfers = transfers_.data();
+    strmh_.transfer_bufs = transfer_bufs_.data();
     pthread_mutex_init(&strmh_.cb_mutex, nullptr);
     pthread_cond_init(&strmh_.cb_cond, nullptr);
   }
@@ -168,6 +174,8 @@ class RestartTest : public ::testing::Test {
   uvc_device_handle_t devh_{};
   uvc_stream_handle_t strmh_{};
   std::vector<uint8_t> outbuf_, holdbuf_, meta_outbuf_, meta_holdbuf_;
+  std::vector<struct libusb_transfer *> transfers_;
+  std::vector<uint8_t *> transfer_bufs_;
   uint8_t fid_ = 0;
 
  public:
