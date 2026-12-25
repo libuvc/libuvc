@@ -63,8 +63,7 @@ target_link_libraries(test_stream_ctrl
   PRIVATE uvc_static LibUSB::LibUSB GTest::gtest_main
 )
 
-# Defines the two libusb functions that starting and stopping a stream call,
-# libusb_submit_transfer() and libusb_cancel_transfer().
+# Defines the few libusb functions that starting and stopping a stream call.
 add_executable(test_restart test_restart.cc)
 target_link_libraries(test_restart
   PRIVATE uvc_static LibUSB::LibUSB GTest::gtest_main

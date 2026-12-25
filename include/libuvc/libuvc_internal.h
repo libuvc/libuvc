@@ -265,6 +265,8 @@ struct uvc_stream_handle {
   uint8_t lost;
   /** Whether to tell user_cb about that (UVC_STREAM_NOTIFY_LOSS) */
   uint8_t notify_loss;
+  /** Set if the next start must commit cur_ctrl again, see uvc_stream_stop() */
+  uint8_t commit_next;
   /** Current control block */
   struct uvc_stream_ctrl cur_ctrl;
 
