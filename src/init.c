@@ -102,7 +102,6 @@ void *_uvc_handle_events(void *arg) {
  * @return Error opening context or UVC_SUCCESS
  */
 uvc_error_t uvc_init(uvc_context_t **pctx, struct libusb_context *usb_ctx) {
-  uvc_error_t ret = UVC_SUCCESS;
   uvc_context_t *ctx = calloc(1, sizeof(*ctx));
 
   if (!ctx) {
@@ -111,7 +110,7 @@ uvc_error_t uvc_init(uvc_context_t **pctx, struct libusb_context *usb_ctx) {
   }
 
   if (usb_ctx == NULL) {
-    ret = libusb_init(&ctx->usb_ctx);
+    uvc_error_t ret = libusb_init(&ctx->usb_ctx);
     ctx->own_usb_ctx = 1;
     if (ret != UVC_SUCCESS) {
       free(ctx);
@@ -126,7 +125,7 @@ uvc_error_t uvc_init(uvc_context_t **pctx, struct libusb_context *usb_ctx) {
   ctx->num_transfer_bufs = LIBUVC_NUM_TRANSFER_BUFS;
   *pctx = ctx;
 
-  return ret;
+  return UVC_SUCCESS;
 }
 
 /** @brief Set how many transfers each stream queues at once
