@@ -1250,6 +1250,43 @@ fail:
   return ret;
 }
 
+/** @internal
+ * @brief Get the bytes per packet that an altsetting offers on an endpoint
+ *
+ * @param altsetting Altsetting of an isochronous VideoStreaming interface
+ * @param endpoint_address Endpoint number from the VS header
+ * @return 0 if the altsetting has no such endpoint
+ */
+size_t _uvc_endpoint_bytes_per_packet(
+    const struct libusb_interface_descriptor *altsetting,
+    uint8_t endpoint_address) {
+  int ep_idx;
+
+  for (ep_idx = 0; ep_idx < altsetting->bNumEndpoints; ep_idx++) {
+    const struct libusb_endpoint_descriptor *endpoint = altsetting->endpoint + ep_idx;
+    struct libusb_ss_endpoint_companion_descriptor *ep_comp = NULL;
+    size_t bytes_per_packet;
+
+    /* Every SuperSpeed endpoint has a companion, including the bulk one for
+     * still images that may come first. */
+    if (endpoint->bEndpointAddress != endpoint_address)
+      continue;
+
+    libusb_get_ss_endpoint_companion_descriptor(NULL, endpoint, &ep_comp);
+    if (ep_comp) {
+      bytes_per_packet = ep_comp->wBytesPerInterval;
+      libusb_free_ss_endpoint_companion_descriptor(ep_comp);
+      return bytes_per_packet;
+    }
+
+    // wMaxPacketSize: [unused:2 (multiplier-1):3 size:11]
+    return (endpoint->wMaxPacketSize & 0x07ff) *
+      (((endpoint->wMaxPacketSize >> 11) & 3) + 1);
+  }
+
+  return 0;
+}
+
 /** Begin streaming video from the stream into the callback function.
  * @ingroup streaming
  *
@@ -1330,7 +1367,6 @@ uvc_error_t uvc_stream_start(
     /* For isochronous streaming, we choose an appropriate altsetting for the endpoint
      * and set up several transfers */
     const struct libusb_interface_descriptor *altsetting = 0;
-    const struct libusb_endpoint_descriptor *endpoint = 0;
     /* The greatest number of bytes that the device might provide, per packet, in this
      * configuration */
     size_t config_bytes_per_packet;
@@ -1339,7 +1375,7 @@ uvc_error_t uvc_stream_start(
     /* Size of packet transferable from the chosen endpoint */
     size_t endpoint_bytes_per_packet = 0;
     /* Index of the altsetting */
-    int alt_idx, ep_idx;
+    int alt_idx;
     
     config_bytes_per_packet = strmh->cur_ctrl.dwMaxPayloadTransferSize;
 
@@ -1348,31 +1384,8 @@ uvc_error_t uvc_stream_start(
      * packet sizes are increasing. */
     for (alt_idx = 0; alt_idx < interface->num_altsetting; alt_idx++) {
       altsetting = interface->altsetting + alt_idx;
-      endpoint_bytes_per_packet = 0;
-
-      /* Find the endpoint with the number specified in the VS header */
-      for (ep_idx = 0; ep_idx < altsetting->bNumEndpoints; ep_idx++) {
-        endpoint = altsetting->endpoint + ep_idx;
-
-        struct libusb_ss_endpoint_companion_descriptor *ep_comp = 0;
-        libusb_get_ss_endpoint_companion_descriptor(NULL, endpoint, &ep_comp);
-        if (ep_comp)
-        {
-          endpoint_bytes_per_packet = ep_comp->wBytesPerInterval;
-          libusb_free_ss_endpoint_companion_descriptor(ep_comp);
-          break;
-        }
-        else
-        {
-          if (endpoint->bEndpointAddress == format_desc->parent->bEndpointAddress) {
-              endpoint_bytes_per_packet = endpoint->wMaxPacketSize;
-            // wMaxPacketSize: [unused:2 (multiplier-1):3 size:11]
-            endpoint_bytes_per_packet = (endpoint_bytes_per_packet & 0x07ff) *
-              (((endpoint_bytes_per_packet >> 11) & 3) + 1);
-            break;
-          }
-        }
-      }
+      endpoint_bytes_per_packet = _uvc_endpoint_bytes_per_packet(
+          altsetting, format_desc->parent->bEndpointAddress);
 
       /* Skip altsettings without bandwidth, like the zero-bandwidth alt 0.
        * Picking one would divide by zero below. */
