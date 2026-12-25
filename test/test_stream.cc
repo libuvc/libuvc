@@ -11,7 +11,11 @@
  */
 #include <gtest/gtest.h>
 
+#include <chrono>
+#include <cstdint>
 #include <cstring>
+#include <functional>
+#include <future>
 #include <memory>
 #include <vector>
 
@@ -52,6 +56,33 @@ extern "C" int LIBUSB_CALL libusb_control_transfer(
     std::memset(data, 0xff, length);
   return length;
 }
+
+/** The transfers that were submitted and have not ended, how many can be, and
+ * what to do when one more is refused, if anything */
+static std::vector<libusb_transfer *> in_flight;
+static size_t submit_limit;
+static std::function<void()> on_refusal;
+
+extern "C" int LIBUSB_CALL libusb_submit_transfer(libusb_transfer *transfer) {
+  if (in_flight.size() < submit_limit) {
+    in_flight.push_back(transfer);
+    return LIBUSB_SUCCESS;
+  }
+  if (on_refusal)
+    on_refusal();
+  return LIBUSB_ERROR_NO_DEVICE;
+}
+
+/** Told when a stop starts to cancel the transfers, if set */
+static std::promise<void> *cancel_seen;
+
+extern "C" int LIBUSB_CALL libusb_cancel_transfer(libusb_transfer *) {
+  if (cancel_seen)
+    cancel_seen->set_value();
+  cancel_seen = nullptr;
+  return LIBUSB_SUCCESS;
+}
+
 extern "C" void _uvc_process_payload(uvc_stream_handle_t *strmh,
                                      uint8_t *payload, size_t payload_len);
 extern "C" void _uvc_populate_frame(uvc_stream_handle_t *strmh);
@@ -463,6 +494,285 @@ TEST(PopulateFrame, SourceIsTheDeviceHandle) {
   EXPECT_EQ(strmh->frame.width, 4u);
   free(strmh->frame.data);
 }
+
+/* A poll looked whether the stream was running before it took the lock. If it
+ * then got the lock only after uvc_stream_stop(), nothing woke it any more. The
+ * time limit can't make this test fail, only miss a missing lock. */
+TEST(StreamPoll, SeesAStopWhileWaitingForTheLock) {
+  StreamFixture f;
+  uvc_stream_handle_t *strmh = f.handle();
+  uvc_frame_t *frame = nullptr;
+  strmh->running = 1;
+
+  pthread_mutex_lock(&strmh->cb_mutex);
+  auto poll = std::async(std::launch::async, uvc_stream_get_frame, strmh,
+                         &frame, -1);
+  EXPECT_EQ(poll.wait_for(std::chrono::milliseconds(100)),
+            std::future_status::timeout);
+  strmh->running = 0;
+  pthread_mutex_unlock(&strmh->cb_mutex);
+
+  EXPECT_EQ(poll.get(), UVC_ERROR_INVALID_PARAM);
+}
+
+/** What a callback was called with */
+struct Calls {
+  int frames = 0, losses = 0;
+  std::promise<void> lost;
+
+  static void Count(uvc_frame_t *frame, void *user_ptr) {
+    auto *calls = static_cast<Calls *>(user_ptr);
+    if (frame)
+      ++calls->frames;
+    else if (++calls->losses == 1)
+      calls->lost.set_value();
+  }
+};
+
+/** A camera with a bulk stream, opened with the real functions. Its transfers
+ * only end when a test ends them, as libusb's event thread would. */
+class StreamEndTest : public ::testing::Test {
+ protected:
+  StreamEndTest() {
+    ctx_.num_transfer_bufs = LIBUVC_NUM_TRANSFER_BUFS;  /* as uvc_init() */
+  }
+
+  void SetUp() override {
+    static const uint8_t yuyv[16] = {'Y', 'U', 'Y', '2', 0x00, 0x00, 0x10, 0x00,
+                                     0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b,
+                                     0x71};
+    claim_result = LIBUSB_SUCCESS;
+    in_flight.clear();
+    submit_limit = SIZE_MAX;
+    on_refusal = nullptr;
+
+    frame_.bFrameIndex = 1;
+    frame_.wWidth = 4;
+    frame_.wHeight = 2;
+    frame_.parent = &format_;
+    format_.bFormatIndex = 1;
+    std::memcpy(format_.guidFormat, yuyv, sizeof(yuyv));
+    format_.frame_descs = &frame_;
+    format_.parent = &stream_if_;
+    stream_if_.format_descs = &format_;
+
+    /* A single altsetting makes it a bulk stream. */
+    interface_.altsetting = &altsetting_;
+    interface_.num_altsetting = 1;
+    config_.interface = &interface_;
+    config_.bNumInterfaces = 1;
+    info_.config = &config_;
+    info_.stream_ifs = &stream_if_;
+    dev_.ctx = &ctx_;
+    devh_.dev = &dev_;
+    devh_.info = &info_;
+
+    uvc_stream_ctrl_t ctrl{};
+    ctrl.bFormatIndex = 1;
+    ctrl.bFrameIndex = 1;
+    ctrl.dwMaxVideoFrameSize = 16;
+    ctrl.dwMaxPayloadTransferSize = 64;
+    ASSERT_EQ(uvc_stream_open_ctrl(&devh_, &strmh_, &ctrl), UVC_SUCCESS);
+    devh_.claimed = 0;  /* so that libusb isn't asked to release it */
+  }
+
+  void TearDown() override {
+    if (strmh_->running)
+      Stop();
+    uvc_stream_close(strmh_);
+  }
+
+  /** End every transfer. The stream may submit them again. */
+  static void EndTransfers(libusb_transfer_status status) {
+    std::vector<libusb_transfer *> ended;
+    ended.swap(in_flight);
+    for (auto *transfer : ended) {
+      transfer->status = status;
+      transfer->callback(transfer);
+    }
+  }
+
+  uvc_error_t Stop() {
+    std::promise<void> cancelled;
+    cancel_seen = &cancelled;
+    auto stop = std::async(std::launch::async, uvc_stream_stop, strmh_);
+    if (!in_flight.empty()) {
+      cancelled.get_future().wait();
+      EndTransfers(LIBUSB_TRANSFER_CANCELLED);
+    }
+    uvc_error_t ret = stop.get();
+    cancel_seen = nullptr;
+    return ret;
+  }
+
+  void ReceiveFrame() {
+    uint8_t payload[] = {0x02, UVC_STREAM_EOF, 0x11};
+    _uvc_process_payload(strmh_, payload, sizeof(payload));
+  }
+
+  /** Poll without waiting. */
+  uvc_error_t Poll() { return uvc_stream_get_frame(strmh_, &polled_, -1); }
+
+  uvc_frame_desc_t frame_{};
+  uvc_format_desc_t format_{};
+  uvc_streaming_interface_t stream_if_{};
+  libusb_interface_descriptor altsetting_{};
+  libusb_interface interface_{};
+  libusb_config_descriptor config_{};
+  uvc_device_info_t info_{};
+  uvc_context_t ctx_{};
+  uvc_device_t dev_{};
+  uvc_device_handle_t devh_{};
+  uvc_stream_handle_t *strmh_ = nullptr;
+  uvc_frame_t *polled_ = nullptr;
+};
+
+/* When a camera is unplugged, all its transfers end and no frame can follow.
+ * Polling kept returning success without a frame, or waiting for one
+ * (libuvc/libuvc#141). The frame that came before that is still returned. */
+TEST_F(StreamEndTest, PollReturnsTheLastFrameThenTheLoss) {
+  ASSERT_EQ(uvc_stream_start(strmh_, nullptr, nullptr, 0), UVC_SUCCESS);
+  EXPECT_EQ(Poll(), UVC_SUCCESS);
+  EXPECT_EQ(polled_, nullptr);
+
+  ReceiveFrame();
+  EndTransfers(LIBUSB_TRANSFER_NO_DEVICE);
+
+  EXPECT_EQ(Poll(), UVC_SUCCESS);
+  EXPECT_NE(polled_, nullptr);
+  EXPECT_EQ(Poll(), UVC_ERROR_IO);
+  EXPECT_EQ(polled_, nullptr);
+}
+
+/** The time limit is only there so that a missing wake-up can't hang the test. */
+TEST_F(StreamEndTest, LossEndsAPollThatWaits) {
+  ASSERT_EQ(uvc_stream_start(strmh_, nullptr, nullptr, 0), UVC_SUCCESS);
+  auto poll = std::async(std::launch::async, uvc_stream_get_frame, strmh_,
+                         &polled_, 10 * 1000 * 1000);
+  EXPECT_EQ(poll.wait_for(std::chrono::milliseconds(100)),
+            std::future_status::timeout);
+
+  EndTransfers(LIBUSB_TRANSFER_NO_DEVICE);
+  EXPECT_EQ(poll.get(), UVC_ERROR_IO);
+  EXPECT_EQ(polled_, nullptr);
+}
+
+/** A transfer can also end well, and then be refused when submitted again. */
+TEST_F(StreamEndTest, RefusedTransfersAreALoss) {
+  ASSERT_EQ(uvc_stream_start(strmh_, nullptr, nullptr, 0), UVC_SUCCESS);
+  EndTransfers(LIBUSB_TRANSFER_COMPLETED);
+  EXPECT_EQ(Poll(), UVC_SUCCESS);
+
+  submit_limit = 1;
+  EndTransfers(LIBUSB_TRANSFER_COMPLETED);
+  EXPECT_EQ(Poll(), UVC_SUCCESS) << "one transfer is left";
+
+  submit_limit = 0;
+  EndTransfers(LIBUSB_TRANSFER_COMPLETED);
+  EXPECT_EQ(Poll(), UVC_ERROR_IO);
+}
+
+/** The camera goes while uvc_stream_start() is still submitting transfers. */
+TEST_F(StreamEndTest, LossDuringTheStart) {
+  submit_limit = 3;
+  on_refusal = [] { EndTransfers(LIBUSB_TRANSFER_NO_DEVICE); };
+
+  ASSERT_EQ(uvc_stream_start(strmh_, nullptr, nullptr, 0), UVC_SUCCESS);
+  EXPECT_EQ(Poll(), UVC_ERROR_IO);
+}
+
+TEST_F(StreamEndTest, StreamCanBeStartedAgainAfterALoss) {
+  ASSERT_EQ(uvc_stream_start(strmh_, nullptr, nullptr, 0), UVC_SUCCESS);
+  EndTransfers(LIBUSB_TRANSFER_NO_DEVICE);
+  EXPECT_EQ(Poll(), UVC_ERROR_IO);
+  EXPECT_EQ(Stop(), UVC_SUCCESS);
+  EXPECT_EQ(Poll(), UVC_ERROR_INVALID_PARAM);
+
+  ASSERT_EQ(uvc_stream_start(strmh_, nullptr, nullptr, 0), UVC_SUCCESS);
+  EXPECT_EQ(Poll(), UVC_SUCCESS);
+}
+
+/** With the flag, a callback gets the last frame and then NULL, once. */
+TEST_F(StreamEndTest, CallbackGetsTheLastFrameThenTheLoss) {
+  Calls calls;
+  ASSERT_EQ(uvc_stream_start(strmh_, Calls::Count, &calls,
+                             UVC_STREAM_NOTIFY_LOSS), UVC_SUCCESS);
+  ReceiveFrame();
+  EndTransfers(LIBUSB_TRANSFER_NO_DEVICE);
+
+  EXPECT_EQ(calls.lost.get_future().wait_for(std::chrono::seconds(10)),
+            std::future_status::ready);
+  EXPECT_EQ(Stop(), UVC_SUCCESS);
+  EXPECT_EQ(calls.frames, 1);
+  EXPECT_EQ(calls.losses, 1);
+}
+
+/** Existing callbacks don't expect NULL. */
+TEST_F(StreamEndTest, CallbackIsNotToldWithoutTheFlag) {
+  Calls calls;
+  ASSERT_EQ(uvc_stream_start(strmh_, Calls::Count, &calls, 0), UVC_SUCCESS);
+  EndTransfers(LIBUSB_TRANSFER_NO_DEVICE);
+  EXPECT_EQ(Stop(), UVC_SUCCESS);
+  EXPECT_EQ(calls.losses, 0);
+}
+
+/** A stop ends all transfers too, but the next run has nothing to report. */
+TEST_F(StreamEndTest, StopIsNoLoss) {
+  ASSERT_EQ(uvc_stream_start(strmh_, nullptr, nullptr, 0), UVC_SUCCESS);
+  EXPECT_EQ(Stop(), UVC_SUCCESS);
+
+  ASSERT_EQ(uvc_stream_start(strmh_, nullptr, nullptr, 0), UVC_SUCCESS);
+  EXPECT_EQ(Poll(), UVC_SUCCESS);
+}
+
+/** The error is returned, so the callback isn't told as well. */
+TEST_F(StreamEndTest, FailedStartIsNoLoss) {
+  Calls calls;
+  submit_limit = 0;
+  EXPECT_EQ(uvc_stream_start(strmh_, Calls::Count, &calls,
+                             UVC_STREAM_NOTIFY_LOSS), UVC_ERROR_NO_DEVICE);
+  EXPECT_EQ(calls.losses, 0);
+}
+
+/** The same with fewer and with more transfers than the default. A loop over
+ * the default count would run past the end of the arrays, which a sanitizer
+ * reports, or miss the last transfers. */
+class StreamEndCountTest : public StreamEndTest,
+                           public ::testing::WithParamInterface<int> {
+ protected:
+  void SetUp() override {
+    ASSERT_EQ(uvc_set_num_transfer_bufs(&ctx_, GetParam()), UVC_SUCCESS);
+    StreamEndTest::SetUp();
+  }
+};
+
+TEST_P(StreamEndCountTest, LossIsReportedOnceEveryTransferHasEnded) {
+  ASSERT_EQ(uvc_stream_start(strmh_, nullptr, nullptr, 0), UVC_SUCCESS);
+  ASSERT_EQ(in_flight.size(), static_cast<size_t>(GetParam()));
+
+  libusb_transfer *last = in_flight.back();
+  in_flight.pop_back();
+  EndTransfers(LIBUSB_TRANSFER_NO_DEVICE);
+  EXPECT_EQ(Poll(), UVC_SUCCESS) << "one transfer is left";
+
+  in_flight.push_back(last);
+  EndTransfers(LIBUSB_TRANSFER_NO_DEVICE);
+  EXPECT_EQ(Poll(), UVC_ERROR_IO);
+}
+
+/** The transfers that uvc_stream_start() could not submit don't count. */
+TEST_P(StreamEndCountTest, LossAfterAPartialStart) {
+  submit_limit = 2;
+  ASSERT_EQ(uvc_stream_start(strmh_, nullptr, nullptr, 0), UVC_SUCCESS);
+  EXPECT_EQ(Poll(), UVC_SUCCESS);
+
+  EndTransfers(LIBUSB_TRANSFER_NO_DEVICE);
+  EXPECT_EQ(Poll(), UVC_ERROR_IO);
+}
+
+INSTANTIATE_TEST_SUITE_P(FewerAndMore, StreamEndCountTest,
+                         ::testing::Values(3, LIBUVC_NUM_TRANSFER_BUFS + 3),
+                         ::testing::PrintToStringParamName());
 
 }  // namespace
 
