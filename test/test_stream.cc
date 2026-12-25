@@ -11,6 +11,7 @@
  */
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstring>
 #include <memory>
 #include <vector>
@@ -55,6 +56,7 @@ extern "C" int LIBUSB_CALL libusb_control_transfer(
 extern "C" void _uvc_process_payload(uvc_stream_handle_t *strmh,
                                      uint8_t *payload, size_t payload_len);
 extern "C" void _uvc_populate_frame(uvc_stream_handle_t *strmh);
+extern "C" void LIBUSB_CALL _uvc_stream_callback(struct libusb_transfer *transfer);
 
 namespace {
 
@@ -431,6 +433,150 @@ TEST(PayloadHeader, IsightShortPayloadIsSafe) {
   f.Process({0x02, UVC_STREAM_SCR});
   f.Process({0x02, uint8_t(UVC_STREAM_PTS | UVC_STREAM_SCR)});
   EXPECT_LE(f.handle()->got_bytes, kFrameBytes);
+}
+
+/** One isochronous packet: its status, and its payload if it arrived. */
+struct Packet {
+  libusb_transfer_status status;
+  std::vector<uint8_t> payload;
+};
+
+/** Hand the stream callback a finished isochronous transfer. The stream isn't
+ * running, so the callback frees the transfer instead of resubmitting it. */
+void CompleteIso(uvc_stream_handle_t *strmh, const std::vector<Packet> &packets) {
+  constexpr size_t kPacketBytes = 16;
+  libusb_transfer *transfer = libusb_alloc_transfer(int(packets.size()));
+
+  transfer->type = LIBUSB_TRANSFER_TYPE_ISOCHRONOUS;
+  transfer->status = LIBUSB_TRANSFER_COMPLETED;
+  transfer->user_data = strmh;
+  transfer->num_iso_packets = int(packets.size());
+  transfer->length = int(packets.size() * kPacketBytes);
+  transfer->buffer = static_cast<unsigned char *>(calloc(packets.size(), kPacketBytes));
+  libusb_set_iso_packet_lengths(transfer, kPacketBytes);
+  for (size_t i = 0; i < packets.size(); ++i) {
+    transfer->iso_packet_desc[i].status = packets[i].status;
+    transfer->iso_packet_desc[i].actual_length = unsigned(packets[i].payload.size());
+    std::copy(packets[i].payload.begin(), packets[i].payload.end(),
+              transfer->buffer + i * kPacketBytes);
+  }
+
+  strmh->transfers[0] = transfer;
+  _uvc_stream_callback(transfer);
+}
+
+/** Hand the stream callback a bulk transfer that failed. */
+void FailBulk(uvc_stream_handle_t *strmh, libusb_transfer_status status,
+              int actual_length) {
+  libusb_transfer *transfer = libusb_alloc_transfer(0);
+
+  transfer->type = LIBUSB_TRANSFER_TYPE_BULK;
+  transfer->status = status;
+  transfer->user_data = strmh;
+  transfer->length = 16;
+  transfer->actual_length = actual_length;
+  transfer->buffer = static_cast<unsigned char *>(calloc(1, 16));
+
+  strmh->transfers[0] = transfer;
+  _uvc_stream_callback(transfer);
+}
+
+/** The picture last published, or nothing. */
+std::vector<uint8_t> Published(const uvc_stream_handle_t *strmh) {
+  return {strmh->holdbuf, strmh->holdbuf + strmh->hold_bytes};
+}
+
+using Bytes = std::vector<uint8_t>;
+constexpr uint8_t kFid = UVC_STREAM_FID;
+constexpr uint8_t kEof = UVC_STREAM_EOF;
+
+/* A packet that failed left a hole in the picture, which was published all
+ * the same (libuvc/libuvc#212). The last good picture has to stay. */
+TEST(DamagedPicture, FailedIsoPacketDropsThePicture) {
+  StreamFixture f;
+
+  CompleteIso(f.handle(), {{LIBUSB_TRANSFER_COMPLETED, {0x02, kEof, 0x11}},
+                           {LIBUSB_TRANSFER_COMPLETED, {0x02, kFid, 0x21}},
+                           {LIBUSB_TRANSFER_ERROR, {}},
+                           {LIBUSB_TRANSFER_COMPLETED, {0x02, uint8_t(kFid | kEof), 0x23}}});
+  EXPECT_EQ(Published(f.handle()), Bytes({0x11}));
+
+  /* And the next one is fine, with a gap in the sequence numbers. */
+  uint32_t seq = f.handle()->hold_seq;
+  CompleteIso(f.handle(), {{LIBUSB_TRANSFER_COMPLETED, {0x02, kEof, 0x31}}});
+  EXPECT_EQ(Published(f.handle()), Bytes({0x31}));
+  EXPECT_EQ(f.handle()->hold_seq, seq + 2);
+}
+
+/* With the end of one picture lost, the next header may already be the second
+ * of the next picture: neither is known to be whole. */
+TEST(DamagedPicture, LossBetweenPicturesDropsBoth) {
+  StreamFixture f;
+
+  CompleteIso(f.handle(), {{LIBUSB_TRANSFER_COMPLETED, {0x02, 0x00, 0x11}},
+                           {LIBUSB_TRANSFER_ERROR, {}},
+                           {LIBUSB_TRANSFER_COMPLETED, {0x02, uint8_t(kFid | kEof), 0x22}}});
+  EXPECT_EQ(Published(f.handle()), Bytes());
+
+  f.Process({0x02, kEof, 0x31});
+  EXPECT_EQ(Published(f.handle()), Bytes({0x31}));
+}
+
+/** The error bit names the picture it is about, so only that one is dropped. */
+TEST(DamagedPicture, ErrorBitDropsThePicture) {
+  StreamFixture f;
+
+  f.Process({0x02, 0x00, 0x11});
+  f.Process({0x02, uint8_t(UVC_STREAM_ERR | kEof), 0x12});
+  f.Process({0x02, kFid, 0x21});
+  EXPECT_EQ(Published(f.handle()), Bytes());
+
+  f.Process({0x02, uint8_t(kFid | kEof), 0x22});
+  EXPECT_EQ(Published(f.handle()), Bytes({0x21, 0x22}));
+}
+
+/** A payload whose header can't be right is missing from the picture too. */
+TEST(DamagedPicture, BogusHeaderDropsThePicture) {
+  for (const Bytes &bogus : {Bytes{0xff, 0x00, 0x12}, Bytes{0x02, UVC_STREAM_PTS},
+                             Bytes{0x02, UVC_STREAM_SCR}}) {
+    StreamFixture f;
+
+    f.Process({0x02, 0x00, 0x11});
+    f.Process(bogus);
+    f.Process({0x02, kEof, 0x13});
+    EXPECT_EQ(Published(f.handle()), Bytes()) << "header " << int(bogus[0]) << " "
+                                              << int(bogus[1]);
+  }
+}
+
+TEST(DamagedPicture, FailedBulkTransferDropsThePicture) {
+  StreamFixture f;
+
+  f.Process({0x02, 0x00, 0x11});
+  FailBulk(f.handle(), LIBUSB_TRANSFER_OVERFLOW, 0);
+  f.Process({0x02, kEof, 0x13});
+  EXPECT_EQ(Published(f.handle()), Bytes());
+}
+
+/** A camera that waits for a trigger lets its transfers time out, empty. */
+TEST(DamagedPicture, EmptyBulkTimeoutLosesNothing) {
+  StreamFixture f;
+
+  FailBulk(f.handle(), LIBUSB_TRANSFER_TIMED_OUT, 0);
+  f.Process({0x02, kEof, 0x11});
+  EXPECT_EQ(Published(f.handle()), Bytes({0x11}));
+}
+
+/** Stopped in the middle of a picture, a stream starts afresh. */
+TEST(DamagedPicture, StopForgetsThePictureInProgress) {
+  StreamFixture f;
+
+  f.Process({0x02, 0x00, 0x11});
+  f.handle()->running = 1;
+  EXPECT_EQ(uvc_stream_stop(f.handle()), UVC_SUCCESS);
+
+  f.Process({0x02, kEof, 0x21});
+  EXPECT_EQ(Published(f.handle()), Bytes({0x21}));
 }
 
 /* uvc_frame_t documents source as the device that produced the image, so
