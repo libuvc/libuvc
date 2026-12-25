@@ -1,21 +1,29 @@
 /** @file test_negotiation.cc
- * @brief Tests for the errors of stream negotiation in src/stream.c.
+ * @brief Tests for stream negotiation and the lifetime of its interface claims.
  *
  * Whether a claim or a probe request fails is up to libusb, so this file
- * stands in for the three libusb functions that negotiation calls.
+ * stands in for the libusb calls used to negotiate, stream and close.
  */
 #include <gtest/gtest.h>
 
+#include <cstdlib>
 #include <cstring>
+#include <thread>
+#include <utility>
+#include <vector>
 
 #include "libuvc/libuvc.h"
 #include "libuvc/libuvc_internal.h"
 
 namespace {
 
-/** What the stand-ins below return, and how often they were asked. */
+/** Responses and interface operations in the order libusb sees them. */
 struct {
-  int claim[3];  /* by interface number */
+  int claim[32];  /* by interface number */
+  std::vector<std::pair<char, int>> operations;
+  size_t submitted;
+  std::vector<libusb_transfer *> cancelled;
+  std::thread events;
   int set_cur;
   int get_cur;
   int requests;
@@ -32,6 +40,46 @@ int LIBUSB_CALL libusb_detach_kernel_driver(libusb_device_handle *, int) {
 
 int LIBUSB_CALL libusb_claim_interface(libusb_device_handle *, int number) {
   return camera.claim[number];
+}
+
+int LIBUSB_CALL libusb_set_interface_alt_setting(libusb_device_handle *, int, int alt) {
+  EXPECT_EQ(alt, 0);
+  return LIBUSB_SUCCESS;
+}
+
+int LIBUSB_CALL libusb_release_interface(libusb_device_handle *, int number) {
+  camera.operations.emplace_back('R', number);
+  return LIBUSB_SUCCESS;
+}
+
+int LIBUSB_CALL libusb_attach_kernel_driver(libusb_device_handle *, int number) {
+  camera.operations.emplace_back('A', number);
+  return LIBUSB_SUCCESS;
+}
+
+void LIBUSB_CALL libusb_close(libusb_device_handle *) {
+  camera.operations.emplace_back('C', 0);
+}
+
+void LIBUSB_CALL libusb_unref_device(libusb_device *) {}
+
+int LIBUSB_CALL libusb_submit_transfer(libusb_transfer *) {
+  ++camera.submitted;
+  return LIBUSB_SUCCESS;
+}
+
+int LIBUSB_CALL libusb_cancel_transfer(libusb_transfer *transfer) {
+  // Stop holds the callback mutex. Deliver cancellations asynchronously.
+  camera.cancelled.push_back(transfer);
+  if (camera.cancelled.size() == camera.submitted) {
+    camera.events = std::thread([] {
+      for (auto *pending : camera.cancelled) {
+        pending->status = LIBUSB_TRANSFER_CANCELLED;
+        pending->callback(pending);
+      }
+    });
+  }
+  return LIBUSB_SUCCESS;
 }
 
 int LIBUSB_CALL libusb_control_transfer(libusb_device_handle *, uint8_t,
@@ -104,6 +152,22 @@ class NegotiationTest : public ::testing::Test {
                                            640, 480, fps);
   }
 
+  /** Close heap copies because uvc_close frees the handle and its descriptors. */
+  void Close() {
+    uvc_context_t ctx{};
+    uvc_device_t dev{};
+    dev.ctx = &ctx;
+    dev.ref = 2;  // The caller keeps one reference.
+    auto *handle = static_cast<uvc_device_handle_t *>(std::malloc(sizeof(devh_)));
+    *handle = devh_;
+    ASSERT_EQ(pthread_mutex_init(&handle->status_mutex, nullptr), 0);
+    handle->dev = &dev;
+    handle->info = static_cast<uvc_device_info_t *>(std::calloc(1, sizeof(info_)));
+    handle->info->ctrl_if = info_.ctrl_if;
+    ctx.open_devices = handle->prev = handle;
+    uvc_close(handle);
+  }
+
   uint32_t intervals_[2] = {333333, 0};
   uvc_frame_desc_t frame_{};
   uvc_format_desc_t format_{};
@@ -112,6 +176,67 @@ class NegotiationTest : public ::testing::Test {
   uvc_device_handle_t devh_{};
   uvc_stream_ctrl_t ctrl_{};
 };
+
+using Operations = decltype(camera.operations);
+
+TEST_F(NegotiationTest, CloseDoesNotReleaseAStoppedStreamTwice) {
+  libusb_interface_descriptor alt{};
+  alt.bInterfaceNumber = 1;
+  libusb_interface interface{&alt, 1};
+  libusb_config_descriptor config{};
+  config.bNumInterfaces = 1;
+  config.interface = &interface;
+  info_.config = &config;
+  devh_.claimed = 1u;
+  ctrl_.dwMaxVideoFrameSize = 640 * 480 * 2;
+  ctrl_.dwMaxPayloadTransferSize = 512;
+  ASSERT_EQ(Negotiate(30), UVC_SUCCESS);
+  ASSERT_EQ(uvc_start_streaming(&devh_, &ctrl_, nullptr, nullptr, 0), UVC_SUCCESS);
+  uvc_stop_streaming(&devh_);
+  camera.events.join();
+  EXPECT_EQ(camera.operations, (Operations{{'R', 1}, {'A', 1}}));
+  Close();
+  EXPECT_EQ(camera.operations, (Operations{{'R', 1}, {'A', 1}, {'R', 0}, {'A', 0}, {'C', 0}}));
+}
+
+TEST_F(NegotiationTest, CloseWithoutNegotiationReleasesOnlyControl) {
+  devh_.claimed = 1u;
+  Close();
+  EXPECT_EQ(camera.operations, (Operations{{'R', 0}, {'A', 0}, {'C', 0}}));
+}
+
+TEST_F(NegotiationTest, CloseWithoutStartingReleasesControlLast) {
+  devh_.claimed = 1u;
+  ASSERT_EQ(Negotiate(30), UVC_SUCCESS);
+  Close();
+  EXPECT_EQ(camera.operations, (Operations{{'R', 1}, {'A', 1}, {'R', 0}, {'A', 0}, {'C', 0}}));
+}
+
+TEST_F(NegotiationTest, CloseReleasesEveryNegotiatedInterfaceControlLast) {
+  info_.ctrl_if.bInterfaceNumber = 2;
+  devh_.claimed = 1u << 2;  // VideoControl, claimed at open.
+
+  // A second interface, numbered above VideoControl, is the only one at 60 fps.
+  uint32_t intervals[2] = {166666, 0};
+  uvc_frame_desc_t frame = frame_;
+  uvc_format_desc_t format = format_;
+  frame.prev = &frame;
+  frame.parent = &format;
+  frame.intervals = intervals;
+  format.prev = &format;
+  format.parent = &second_if_;
+  format.frame_descs = &frame;
+  AddSecondInterface();
+  second_if_.bInterfaceNumber = 30;
+  second_if_.format_descs = &format;
+
+  ASSERT_EQ(Negotiate(30), UVC_SUCCESS);
+  camera.set_cur = LIBUSB_ERROR_PIPE;  // A refused probe keeps its claim.
+  ASSERT_EQ(Negotiate(60), UVC_ERROR_PIPE);
+  Close();
+  EXPECT_EQ(camera.operations, (Operations{{'R', 1}, {'A', 1}, {'R', 30}, {'A', 30},
+                                           {'R', 2}, {'A', 2}, {'C', 0}}));
+}
 
 /** GET_MAX is optional: a camera that doesn't answer it still works. */
 TEST_F(NegotiationTest, SucceedsWithoutGetMax) {
