@@ -1,3 +1,19 @@
+Unreleased
+----------------
+
+Behaviour changes:
+  - Debug logging is always compiled in and switched at run time; it is off
+    by default
+    - ENABLE_UVC_DEBUGGING (UVC_DEBUGGING) no longer decides whether the
+      debug messages exist, only whether they are on at startup.
+    - Android builds always link liblog, since logcat is the default output.
+
+New features:
+  - uvc_log_set_function() sends debug messages to a function of your own;
+    NULL restores the default output (logcat on Android, stderr elsewhere)
+  - uvc_log_set_enabled() and uvc_log_is_enabled() turn debug messages on
+    and off at run time. While off, messages are not formatted.
+
 Changes in 0.0.10 (2026-12-20)
 ----------------
 

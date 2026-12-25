@@ -23,7 +23,7 @@ endif()
 
 option(BUILD_EXAMPLE "Build example program" ON)
 option(BUILD_TEST "Build test program" OFF)
-option(ENABLE_UVC_DEBUGGING "Enable UVC debugging" OFF)
+option(ENABLE_UVC_DEBUGGING "Turn debug logging on at startup (it can always be switched with uvc_log_set_enabled())" OFF)
 option(DISABLE_JPEG "Disable JPEG support" OFF)
 option(ENABLE_WARNINGS "Build with a common set of compiler warnings enabled" ON)
 option(WARNINGS_AS_ERRORS "Turn compiler warnings into errors (used by CI)" OFF)
@@ -175,20 +175,19 @@ foreach(target_name IN LISTS UVC_TARGETS)
       PRIVATE
         UVC_DEBUGGING
     )
-    # UVC_DEBUG goes to logcat on Android and to stderr elsewhere, so only
-    # Android needs liblog. Looking it up unconditionally left non-Android
-    # builds linking against log-lib-NOTFOUND.
-    if(ANDROID)
-      find_library(
-              log-lib
-              log
-      )
-      target_link_libraries(
-              ${target_name}
-              PRIVATE
-              ${log-lib}
-      )
-    endif()
+  endif()
+  # Debug logging is always compiled in, and its default output on Android
+  # is logcat, so Android builds always need liblog.
+  if(ANDROID)
+    find_library(
+            log-lib
+            log
+    )
+    target_link_libraries(
+            ${target_name}
+            PRIVATE
+            ${log-lib}
+    )
   endif()
 endforeach()
 
