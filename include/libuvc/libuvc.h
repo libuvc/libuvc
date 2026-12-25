@@ -490,7 +490,8 @@ typedef struct uvc_frame {
   enum uvc_frame_format frame_format;
   /** Number of bytes per horizontal line (undefined for compressed format) */
   size_t step;
-  /** Frame number (may skip, but is strictly monotonically increasing) */
+  /** Frame number, counted from 1 again on every uvc_stream_start(). Within
+   * one run it is strictly increasing, but may skip */
   uint32_t sequence;
   /** Estimate of system time when the device started capturing the image */
   struct timeval capture_time;
