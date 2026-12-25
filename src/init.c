@@ -105,22 +105,53 @@ uvc_error_t uvc_init(uvc_context_t **pctx, struct libusb_context *usb_ctx) {
   uvc_error_t ret = UVC_SUCCESS;
   uvc_context_t *ctx = calloc(1, sizeof(*ctx));
 
+  if (!ctx) {
+    *pctx = NULL;
+    return UVC_ERROR_NO_MEM;
+  }
+
   if (usb_ctx == NULL) {
     ret = libusb_init(&ctx->usb_ctx);
     ctx->own_usb_ctx = 1;
     if (ret != UVC_SUCCESS) {
       free(ctx);
-      ctx = NULL;
+      *pctx = NULL;
+      return ret;
     }
   } else {
     ctx->own_usb_ctx = 0;
     ctx->usb_ctx = usb_ctx;
   }
 
-  if (ctx != NULL)
-    *pctx = ctx;
+  ctx->num_transfer_bufs = LIBUVC_NUM_TRANSFER_BUFS;
+  *pctx = ctx;
 
   return ret;
+}
+
+/** @brief Set how many transfers each stream queues at once
+ * @ingroup init
+ *
+ * Applies to streams opened on this context afterwards, including those
+ * opened by uvc_start_streaming(). Streams already open keep their count;
+ * To give streams different counts, call this before opening each one.
+ *
+ * Each transfer has its own buffer of up to one frame (isochronous) or
+ * dwMaxPayloadTransferSize bytes (bulk), so a lower count uses less memory
+ * and fewer kernel resources, which helps where those are limited (e.g.
+ * Android without root), at the cost of more risk of dropped data under
+ * scheduling delays. The default is LIBUVC_NUM_TRANSFER_BUFS.
+ *
+ * @param ctx UVC context
+ * @param num_bufs Number of transfers, at least 1
+ * @return UVC_SUCCESS, or UVC_ERROR_INVALID_PARAM if @p num_bufs is below 1
+ */
+uvc_error_t uvc_set_num_transfer_bufs(uvc_context_t *ctx, int num_bufs) {
+  if (num_bufs < 1)
+    return UVC_ERROR_INVALID_PARAM;
+
+  ctx->num_transfer_bufs = num_bufs;
+  return UVC_SUCCESS;
 }
 
 /**

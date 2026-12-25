@@ -557,6 +557,7 @@ typedef struct uvc_still_ctrl {
 
 uvc_error_t uvc_init(uvc_context_t **ctx, struct libusb_context *usb_ctx);
 void uvc_exit(uvc_context_t *ctx);
+uvc_error_t uvc_set_num_transfer_bufs(uvc_context_t *ctx, int num_bufs);
 
 uvc_error_t uvc_get_device_list(
     uvc_context_t *ctx,
