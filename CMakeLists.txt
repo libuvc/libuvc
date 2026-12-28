@@ -23,7 +23,7 @@ endif()
 
 option(BUILD_EXAMPLE "Build example program" ON)
 option(BUILD_TEST "Build test program" OFF)
-option(ENABLE_UVC_DEBUGGING "Turn debug logging on at startup (it can always be switched with uvc_log_set_enabled())" OFF)
+option(ENABLE_UVC_DEBUGGING "Set the log level to debug at startup (it can always be changed with uvc_log_set_level())" OFF)
 option(DISABLE_JPEG "Disable JPEG support" OFF)
 option(ENABLE_WARNINGS "Build with a common set of compiler warnings enabled" ON)
 option(WARNINGS_AS_ERRORS "Turn compiler warnings into errors (used by CI)" OFF)

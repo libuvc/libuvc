@@ -200,21 +200,21 @@ void uvc_start_handler_thread(uvc_context_t *ctx) {
 
 
 #ifdef UVC_DEBUGGING
-#define UVC_LOG_ENABLED_DEFAULT 1
+#define UVC_LOG_LEVEL_DEFAULT UVC_LOG_LEVEL_DEBUG
 #else
-#define UVC_LOG_ENABLED_DEFAULT 0
+#define UVC_LOG_LEVEL_DEFAULT UVC_LOG_LEVEL_NONE
 #endif
 
-/** @internal Whether debug messages are emitted; read by UVC_DEBUG() */
-volatile int uvc_log_enabled = UVC_LOG_ENABLED_DEFAULT;
+/** @internal Most verbose level that is emitted; checked by uvc_log() */
+volatile uvc_log_level_t uvc_log_level = UVC_LOG_LEVEL_DEFAULT;
 static uvc_log_func_t *volatile uvc_log_func = NULL;
 #define UVC_LOG_LINE_MAX_LEN 1024
 
-/** @brief Send libuvc's debug messages to a function of your own
+/** @brief Send libuvc's log messages to a function of your own
  * @ingroup init
  *
  * By default, messages go to logcat on Android and to stderr elsewhere.
- * Installing a function does not enable logging: call uvc_log_set_enabled()
+ * Installing a function does not enable logging: call uvc_log_set_level()
  * as well, unless libuvc was built with ENABLE_UVC_DEBUGGING, which enables
  * it from the start.
  *
@@ -228,26 +228,28 @@ void uvc_log_set_function(uvc_log_func_t *func) {
   uvc_log_func = func;
 }
 
-/** @brief Turn libuvc's debug messages on or off
+/** @brief Set the most verbose level of messages that libuvc emits
  * @ingroup init
  *
- * Logging is off by default, or on if libuvc was built with
- * ENABLE_UVC_DEBUGGING. While it is off, debug messages are not formatted,
- * so leaving logging compiled in costs little.
+ * The default is UVC_LOG_LEVEL_NONE, or UVC_LOG_LEVEL_DEBUG if libuvc was
+ * built with ENABLE_UVC_DEBUGGING. Messages more verbose than the level are
+ * discarded without being formatted, so leaving logging compiled in costs
+ * little.
  *
- * @param enabled Nonzero to emit debug messages, zero to discard them
+ * @param log_level Most verbose level to emit, or UVC_LOG_LEVEL_NONE to
+ *   discard all messages
  */
-void uvc_log_set_enabled(int enabled) {
-  uvc_log_enabled = enabled ? 1 : 0;
+void uvc_log_set_level(uvc_log_level_t log_level) {
+  uvc_log_level = log_level;
 }
 
-/** @brief Whether libuvc's debug messages are currently on
+/** @brief Get the level set with uvc_log_set_level()
  * @ingroup init
  *
- * @return 1 if debug messages are emitted, 0 otherwise
+ * @return Most verbose level that is emitted
  */
-int uvc_log_is_enabled(void) {
-  return uvc_log_enabled;
+uvc_log_level_t uvc_log_get_level(void) {
+  return uvc_log_level;
 }
 
 /** @internal Last path component, for both '/' and '\\' separators. Unlike
@@ -263,11 +265,35 @@ static const char *uvc_log_basename(const char *path) {
   return base;
 }
 
-/** @internal Format a debug message and pass it to the log function.
- * Called through UVC_DEBUG() and friends, which check uvc_log_enabled first.
+#ifdef __ANDROID__
+/** @internal Translate a libuvc log level to an Android log priority */
+static android_LogPriority uvc_log_level_to_android(uvc_log_level_t log_level) {
+  switch (log_level) {
+  case UVC_LOG_LEVEL_NONE:
+    return ANDROID_LOG_SILENT;
+  case UVC_LOG_LEVEL_ERROR:
+    return ANDROID_LOG_ERROR;
+  case UVC_LOG_LEVEL_WARNING:
+    return ANDROID_LOG_WARN;
+  case UVC_LOG_LEVEL_INFO:
+    return ANDROID_LOG_INFO;
+  case UVC_LOG_LEVEL_DEBUG:
+    return ANDROID_LOG_DEBUG;
+  }
+  return ANDROID_LOG_DEFAULT;
+}
+#endif
+
+/** @internal Format a log message and pass it to the log function.
+ * Called through UVC_DEBUG() and friends. Messages more verbose than
+ * uvc_log_level are discarded before they are formatted.
  */
-void uvc_log(const char *filename, unsigned line, const char *function,
+void uvc_log(uvc_log_level_t log_level, const char *filename, int line, const char *function,
              const char *format, ...) {
+  if (log_level == UVC_LOG_LEVEL_NONE || log_level > uvc_log_level) {
+    return;
+  }
+
   char buf_line[UVC_LOG_LINE_MAX_LEN];
   uvc_log_func_t *func = uvc_log_func;
   va_list args;
@@ -277,10 +303,10 @@ void uvc_log(const char *filename, unsigned line, const char *function,
   va_end(args);
 
   if (func) {
-    func(filename, line, function, buf_line);
+    func(log_level, filename, line, function, buf_line);
   } else {
 #ifdef __ANDROID__
-    __android_log_print(ANDROID_LOG_DEBUG, "libuvc", "[%s:%u] %s - %s",
+    __android_log_print(uvc_log_level_to_android(log_level), "libuvc", "[%s:%u] %s - %s",
                         uvc_log_basename(filename), line, function, buf_line);
 #else
     fprintf(stderr, "[%s:%u] %s - %s\n",

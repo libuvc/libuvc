@@ -12,6 +12,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <libusb.h>
+#include "libuvc.h"
 #include "utlist.h"
 
 /** Converts an unaligned four-byte little-endian integer into a uint32 */
@@ -49,9 +50,10 @@
     (out) = dl_nth_p; \
   } while (0);
 
-/* Debug logging is always compiled in, and switched on and off at run time
- * with uvc_log_set_enabled(). The check is done before the arguments are
- * evaluated, so a disabled log costs one load and one branch. */
+/* Logging is always compiled in, and its level is set at run time with
+ * uvc_log_set_level(). The check is done inside uvc_log(), so a disabled log
+ * still evaluates its arguments and costs a function call, but the message is
+ * not formatted. */
 #if defined(__GNUC__) && !defined(_WIN32)
 #define UVC_INTERNAL __attribute__((visibility("hidden")))
 #define UVC_PRINTF_FORMAT(fmt, args) __attribute__((format(printf, fmt, args)))
@@ -60,20 +62,17 @@
 #define UVC_PRINTF_FORMAT(fmt, args)
 #endif
 
-extern UVC_INTERNAL volatile int uvc_log_enabled;
+UVC_INTERNAL void uvc_log(uvc_log_level_t log_level, const char *filename, int line, const char *function,
+                          const char *format, ...) UVC_PRINTF_FORMAT(5, 6);
 
-UVC_INTERNAL void uvc_log(const char *filename, unsigned line, const char *function,
-                          const char *format, ...) UVC_PRINTF_FORMAT(4, 5);
+#define UVC_ERROR(...)   uvc_log(UVC_LOG_LEVEL_ERROR, __FILE__, __LINE__, __FUNCTION__, __VA_ARGS__)
+#define UVC_WARNING(...) uvc_log(UVC_LOG_LEVEL_WARNING, __FILE__, __LINE__, __FUNCTION__, __VA_ARGS__)
+#define UVC_INFO(...)    uvc_log(UVC_LOG_LEVEL_INFO, __FILE__, __LINE__, __FUNCTION__, __VA_ARGS__)
+#define UVC_DEBUG(...)   uvc_log(UVC_LOG_LEVEL_DEBUG, __FILE__, __LINE__, __FUNCTION__, __VA_ARGS__)
 
-#define UVC_LOG(...) do { \
-    if (uvc_log_enabled) \
-      uvc_log(__FILE__, __LINE__, __FUNCTION__, __VA_ARGS__); \
-  } while (0)
-
-#define UVC_DEBUG(...)  UVC_LOG(__VA_ARGS__)
-#define UVC_ENTER()     UVC_LOG("Entering")
-#define UVC_EXIT(code)  UVC_LOG("Ending: %d", (int) (code))
-#define UVC_EXIT_VOID() UVC_LOG("Ending")
+#define UVC_ENTER()     UVC_DEBUG("begin")
+#define UVC_EXIT(code)  UVC_DEBUG("end (%d)", (int) (code))
+#define UVC_EXIT_VOID() UVC_DEBUG("end")
 
 /** Video interface subclass code (A.2) */
 enum uvc_int_subclass_code {
