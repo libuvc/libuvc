@@ -107,6 +107,21 @@ int uvc_already_open(uvc_context_t *ctx, struct libusb_device *usb_dev) {
   return 0;
 }
 
+/** @internal
+ * @brief Whether an interface is a VideoControl interface (a video function)
+ * @ingroup device
+ */
+static int is_control_interface(uint16_t vid, uint16_t pid,
+                                const struct libusb_interface_descriptor *if_desc) {
+  /* Video, Control */
+  if (if_desc->bInterfaceClass == 14 && if_desc->bInterfaceSubClass == 1)
+    return 1;
+
+  /* Imaging Source cameras: vendor class */
+  return 0x199e == vid && (0x8101 == pid || 0x8102 == pid) &&
+         if_desc->bInterfaceClass == 255 && if_desc->bInterfaceSubClass == 1;
+}
+
 /** @brief Finds a camera identified by vendor, product and/or serial number
  * @ingroup device
  *
@@ -259,25 +274,44 @@ uint8_t uvc_get_device_address(uvc_device_t *dev) {
   return libusb_get_device_address(dev->usb_dev);
 }
 
+/** @brief Get the number of the VideoControl interface the device stands for
+ * @ingroup device
+ *
+ * A USB device with several video functions (e.g. the two cameras of a stereo
+ * camera, or the RGB and IR cameras of a laptop webcam), each a VideoControl
+ * interface with its VideoStreaming interfaces, is listed once per function
+ * by uvc_get_device_list(). Those entries share their bus, address and device
+ * descriptor; this tells them apart.
+ *
+ * @return bInterfaceNumber of the VideoControl interface, or -1 if unknown
+ * (a device from uvc_wrap() before it is open)
+ */
+int uvc_get_control_interface(uvc_device_t *dev) {
+  return dev->ctrl_if;
+}
+
 static uvc_error_t uvc_open_internal(uvc_device_t *dev, struct libusb_device_handle *usb_devh, uvc_device_handle_t **devh);
 
 #if LIBUSB_API_VERSION >= 0x01000107
-/** @brief Wrap a platform-specific system device handle and obtain a UVC device handle.
- * The handle allows you to use libusb to perform I/O on the device in question.
+/** @brief Wrap a platform-specific system device handle and open one of its video functions.
  *
- * On Linux, the system device handle must be a valid file descriptor opened on the device node.
- *
- * The system device handle must remain open until uvc_close() is called. The system device handle will not be closed by uvc_close().
+ * Like uvc_wrap(), for a device with several video functions (e.g. the two
+ * cameras of a stereo camera): opens the one whose VideoControl interface is
+ * ctrl_if.
  * @ingroup device
  *
  * @param sys_dev the platform-specific system device handle
  * @param context UVC context to prepare the device
+ * @param ctrl_if bInterfaceNumber of the function's VideoControl interface
+ *   (see uvc_get_control_interface()), or -1 for the first function
  * @param[out] devh Handle on opened device
- * @return Error opening device or SUCCESS
+ * @return Error opening device or SUCCESS; UVC_ERROR_INVALID_DEVICE if
+ *   ctrl_if is not a VideoControl interface of the device
  */
-uvc_error_t uvc_wrap(
+uvc_error_t uvc_wrap_function(
     int sys_dev,
     uvc_context_t *context,
+    int ctrl_if,
     uvc_device_handle_t **devh) {
   uvc_error_t ret;
   struct libusb_device_handle *usb_devh;
@@ -295,10 +329,33 @@ uvc_error_t uvc_wrap(
   dev = calloc(1, sizeof(uvc_device_t));
   dev->ctx = context;
   dev->usb_dev = libusb_get_device(usb_devh);
+  dev->ctrl_if = ctrl_if < 0 ? -1 : ctrl_if;
 
   ret = uvc_open_internal(dev, usb_devh, devh);
   UVC_EXIT(ret);
   return ret;
+}
+
+/** @brief Wrap a platform-specific system device handle and obtain a UVC device handle.
+ * The handle allows you to use libusb to perform I/O on the device in question.
+ *
+ * On Linux, the system device handle must be a valid file descriptor opened on the device node.
+ *
+ * The system device handle must remain open until uvc_close() is called. The system device handle will not be closed by uvc_close().
+ *
+ * Opens the device's first video function: see uvc_wrap_function() for the others.
+ * @ingroup device
+ *
+ * @param sys_dev the platform-specific system device handle
+ * @param context UVC context to prepare the device
+ * @param[out] devh Handle on opened device
+ * @return Error opening device or SUCCESS
+ */
+uvc_error_t uvc_wrap(
+    int sys_dev,
+    uvc_context_t *context,
+    uvc_device_handle_t **devh) {
+  return uvc_wrap_function(sys_dev, context, -1, devh);
 }
 #endif
 
@@ -351,6 +408,9 @@ static uvc_error_t uvc_open_internal(
 
   if (ret != UVC_SUCCESS)
     goto fail;
+
+  if (dev->ctrl_if < 0)
+    dev->ctrl_if = internal_devh->info->ctrl_if.bInterfaceNumber;
 
   UVC_DEBUG("claiming control interface %d", internal_devh->info->ctrl_if.bInterfaceNumber);
   ret = uvc_claim_if(internal_devh, internal_devh->info->ctrl_if.bInterfaceNumber);
@@ -681,6 +741,10 @@ void uvc_free_device_descriptor(
  * @brief Get a list of the UVC devices attached to the system
  * @ingroup device
  *
+ * A USB device with several video functions (several VideoControl
+ * interfaces, e.g. a stereo camera) is listed once per function, in interface
+ * order; uvc_get_control_interface() tells the entries apart.
+ *
  * @note Free the list with uvc_free_device_list when you're done.
  *
  * @param ctx UVC context in which to list devices
@@ -702,6 +766,9 @@ uvc_error_t uvc_get_device_list(
   struct libusb_config_descriptor *config;
   struct libusb_device_descriptor desc;
   uint8_t got_interface;
+  /* VideoControl interfaces: one uvc_device per video function */
+  int ctrl_ifs[256];
+  int num_ctrl_ifs, i;
 
   /* per interface */
   int interface_idx;
@@ -728,6 +795,7 @@ uvc_error_t uvc_get_device_list(
 
   while ((usb_dev = usb_dev_list[++dev_idx]) != NULL) {
     got_interface = 0;
+    num_ctrl_ifs = 0;
 
     if (libusb_get_device_descriptor(usb_dev, &desc) != LIBUSB_SUCCESS)
       continue;
@@ -736,9 +804,13 @@ uvc_error_t uvc_get_device_list(
       continue;
 
     for (interface_idx = 0;
-	 !got_interface && interface_idx < config->bNumInterfaces;
+	 interface_idx < config->bNumInterfaces;
 	 ++interface_idx) {
       interface = &config->interface[interface_idx];
+
+      if (interface->num_altsetting > 0 &&
+          is_control_interface(desc.idVendor, desc.idProduct, &interface->altsetting[0]))
+        ctrl_ifs[num_ctrl_ifs++] = interface->altsetting[0].bInterfaceNumber;
 
       for (altsetting_idx = 0;
 	   !got_interface && altsetting_idx < interface->num_altsetting;
@@ -772,19 +844,28 @@ uvc_error_t uvc_get_device_list(
     libusb_free_config_descriptor(config);
 
     if (got_interface) {
-      uvc_device_t *uvc_dev = malloc(sizeof(*uvc_dev));
-      uvc_dev->ctx = ctx;
-      uvc_dev->ref = 0;
-      uvc_dev->usb_dev = usb_dev;
-      uvc_ref_device(uvc_dev);
+      /* A device with several video functions is listed once per function.
+       * One without a VideoControl interface is still listed, as before:
+       * uvc_open() rejects it. */
+      if (num_ctrl_ifs == 0)
+        ctrl_ifs[num_ctrl_ifs++] = -1;
 
-      num_uvc_devices++;
-      list_internal = realloc(list_internal, (num_uvc_devices + 1) * sizeof(*list_internal));
+      for (i = 0; i < num_ctrl_ifs; i++) {
+        uvc_device_t *uvc_dev = malloc(sizeof(*uvc_dev));
+        uvc_dev->ctx = ctx;
+        uvc_dev->ref = 0;
+        uvc_dev->usb_dev = usb_dev;
+        uvc_dev->ctrl_if = ctrl_ifs[i];
+        uvc_ref_device(uvc_dev);
 
-      list_internal[num_uvc_devices - 1] = uvc_dev;
-      list_internal[num_uvc_devices] = NULL;
+        num_uvc_devices++;
+        list_internal = realloc(list_internal, (num_uvc_devices + 1) * sizeof(*list_internal));
 
-      UVC_DEBUG("    UVC: %d", dev_idx);
+        list_internal[num_uvc_devices - 1] = uvc_dev;
+        list_internal[num_uvc_devices] = NULL;
+
+        UVC_DEBUG("    UVC: %d (VideoControl interface %d)", dev_idx, ctrl_ifs[i]);
+      }
     } else {
       UVC_DEBUG("non-UVC: %d", dev_idx);
     }
@@ -1116,22 +1197,21 @@ uvc_error_t uvc_scan_control(uvc_device_handle_t *devh, uvc_device_info_t *info)
   if_desc = NULL;
 
   uvc_device_descriptor_t* dev_desc;
-  int haveTISCamera = 0;
+  uint16_t vid = 0, pid = 0;
+  /* NULL devh (descriptor tests): the first VideoControl interface */
+  int ctrl_if = devh ? devh->dev->ctrl_if : -1;
   if ( get_device_descriptor ( devh, &dev_desc ) == UVC_SUCCESS ) {
-    if ( 0x199e == dev_desc->idVendor && ( 0x8101 == dev_desc->idProduct ||
-        0x8102 == dev_desc->idProduct )) {
-      haveTISCamera = 1;
-    }
+    vid = dev_desc->idVendor;
+    pid = dev_desc->idProduct;
     uvc_free_device_descriptor ( dev_desc );
   }
 
+  /* The device's VideoControl interface (ctrl_if), or its first one */
   for (interface_idx = 0; interface_idx < info->config->bNumInterfaces; ++interface_idx) {
     if_desc = &info->config->interface[interface_idx].altsetting[0];
 
-    if ( haveTISCamera && if_desc->bInterfaceClass == 255 && if_desc->bInterfaceSubClass == 1) // Video, Control
-      break;
-
-    if (if_desc->bInterfaceClass == 14 && if_desc->bInterfaceSubClass == 1) // Video, Control
+    if (is_control_interface(vid, pid, if_desc) &&
+        (ctrl_if < 0 || if_desc->bInterfaceNumber == ctrl_if))
       break;
 
     if_desc = NULL;

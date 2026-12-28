@@ -105,6 +105,21 @@ int main(void) {
 
   puts("UVC initialized");
 
+  /* List the attached UVC devices */
+  uvc_device_t **list;
+  if (uvc_get_device_list(ctx, &list) == UVC_SUCCESS) {
+    for (int i = 0; list[i]; i++) {
+      uvc_device_descriptor_t *desc;
+      if (uvc_get_device_descriptor(list[i], &desc) != UVC_SUCCESS)
+        continue;
+      printf("Device %d: bus %d address %d, %04x:%04x, VideoControl interface %d\n",
+             i, uvc_get_bus_number(list[i]), uvc_get_device_address(list[i]),
+             desc->idVendor, desc->idProduct, uvc_get_control_interface(list[i]));
+      uvc_free_device_descriptor(desc);
+    }
+    uvc_free_device_list(list, 1);
+  }
+
   /* Locates the first attached UVC device, stores in dev */
   res = uvc_find_device(
       ctx, &dev,
