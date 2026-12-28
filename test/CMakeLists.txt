@@ -63,7 +63,14 @@ target_link_libraries(test_stream_ctrl
   PRIVATE uvc_static LibUSB::LibUSB GTest::gtest_main
 )
 
-foreach(test_name IN ITEMS test_frame test_frame_reference test_frame_mjpeg test_descriptor test_stream test_negotiation test_stream_ctrl)
+# Defines the two libusb functions that starting and stopping a stream call,
+# libusb_submit_transfer() and libusb_cancel_transfer().
+add_executable(test_restart test_restart.cc)
+target_link_libraries(test_restart
+  PRIVATE uvc_static LibUSB::LibUSB GTest::gtest_main
+)
+
+foreach(test_name IN ITEMS test_frame test_frame_reference test_frame_mjpeg test_descriptor test_stream test_negotiation test_stream_ctrl test_restart)
   gtest_discover_tests(${test_name}
     DISCOVERY_TIMEOUT 30
     # A zero-length descriptor makes uvc_scan_streaming() loop forever, so a

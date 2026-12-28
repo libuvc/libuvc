@@ -32,15 +32,19 @@ concurrency:
 
 jobs:
   suite:
-    # The runner emuvc's own CI uses.
-    runs-on: ubuntu-latest
+    # The runners emuvc's own CI uses. On macOS, emuvc's libusb replacement
+    # stands in for the real one through DYLD_LIBRARY_PATH.
+    runs-on: ${{ matrix.os }}
 
     strategy:
       fail-fast: false
       matrix:
-        variant: [ plain, asan ]
+        include:
+          - { os: ubuntu-latest, variant: plain }
+          - { os: ubuntu-latest, variant: asan }
+          - { os: macos-latest, variant: plain, name: macOS }
 
-    name: emuvc suite${{ matrix.variant == 'asan' && ', ASan+UBSan' || '' }} (advisory)
+    name: emuvc suite${{ matrix.variant == 'asan' && ', ASan+UBSan' || '' }}${{ matrix.name && format(', {0}', matrix.name) || '' }} (advisory)
 
     steps:
       - uses: actions/checkout@v5
@@ -54,9 +58,16 @@ jobs:
           path: emuvc
 
       - name: Install dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake pkg-config libjpeg-dev libusb-1.0-0-dev
+
+      # bash: the suite needs a newer one than macOS's 3.2; coreutils: GNU
+      # timeout (gtimeout).
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: brew install bash coreutils pkgconf libusb jpeg-turbo
 
       - name: Install Rust
         working-directory: emuvc
@@ -75,6 +86,7 @@ jobs:
         env:
           LIBUVC_SRC: ${{ github.workspace }}/libuvc
           LIBUVC_TEST_MARKDOWN: ${{ runner.temp }}/report.md
+          LIBUVC_TEST_NAME: ${{ matrix.name }}
         run: |
           if [ "${{ matrix.variant }}" = asan ]; then
             scripts/libuvc-asan.sh

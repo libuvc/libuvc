@@ -223,7 +223,7 @@ typedef struct uvc_device_info {
   transfers. A better approach may be to make the transfer thread FIFO
   scheduled (if we have root).
   Default number of transfer buffers can be overwritten by defining
-  this macro.
+  this macro, and at run time with uvc_set_num_transfer_bufs().
  */
 #ifndef LIBUVC_NUM_TRANSFER_BUFS
 #if defined(__APPLE__) && defined(__MACH__)
@@ -266,6 +266,10 @@ struct uvc_stream_handle {
 
   /** if true, stream is running (streaming video to host) */
   uint8_t running;
+  /** Set if a running stream has no transfer left, so no frame can follow */
+  uint8_t lost;
+  /** Whether to tell user_cb about that (UVC_STREAM_NOTIFY_LOSS) */
+  uint8_t notify_loss;
   /** Current control block */
   struct uvc_stream_ctrl cur_ctrl;
 
@@ -283,8 +287,11 @@ struct uvc_stream_handle {
   uint32_t last_polled_seq;
   uvc_frame_callback_t *user_cb;
   void *user_ptr;
-  struct libusb_transfer *transfers[LIBUVC_NUM_TRANSFER_BUFS];
-  uint8_t *transfer_bufs[LIBUVC_NUM_TRANSFER_BUFS];
+  /** Number of entries in transfers[] and transfer_bufs[], taken from the
+   * context when the stream is opened. */
+  int num_transfer_bufs;
+  struct libusb_transfer **transfers;
+  uint8_t **transfer_bufs;
   struct uvc_frame frame;
   enum uvc_frame_format frame_format;
   struct timespec capture_time_finished;
@@ -335,6 +342,9 @@ struct uvc_context {
   uvc_device_handle_t *open_devices;
   pthread_t handler_thread;
   int kill_handler_thread;
+  /** Number of transfers each stream opened afterwards queues. Defaults to
+   * LIBUVC_NUM_TRANSFER_BUFS; see uvc_set_num_transfer_bufs(). */
+  int num_transfer_bufs;
 };
 
 uvc_error_t uvc_query_stream_ctrl(

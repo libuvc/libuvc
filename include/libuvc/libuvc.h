@@ -490,7 +490,8 @@ typedef struct uvc_frame {
   enum uvc_frame_format frame_format;
   /** Number of bytes per horizontal line (undefined for compressed format) */
   size_t step;
-  /** Frame number (may skip, but is strictly monotonically increasing) */
+  /** Frame number, counted from 1 again on every uvc_stream_start(). Within
+   * one run it is strictly increasing, but may skip */
   uint32_t sequence;
   /** Estimate of system time when the device started capturing the image */
   struct timeval capture_time;
@@ -512,7 +513,19 @@ typedef struct uvc_frame {
   size_t metadata_bytes;
 } uvc_frame_t;
 
+/** Stream setup flag: if the stream ends without being stopped, e.g. because
+ * the camera was unplugged, call the callback one last time, with a NULL frame.
+ *
+ * The stream must still be stopped or closed then, but not from inside the
+ * callback: stopping waits for the callback to return.
+ * @ingroup streaming
+ */
+#define UVC_STREAM_NOTIFY_LOSS 0x02
+
 /** A callback function to handle incoming assembled UVC frames
+ *
+ * If the stream was started with UVC_STREAM_NOTIFY_LOSS, @p frame is NULL in
+ * the last call after the stream ended without being stopped.
  * @ingroup streaming
  */
 typedef void(uvc_frame_callback_t)(struct uvc_frame *frame, void *user_ptr);
@@ -556,6 +569,7 @@ typedef struct uvc_still_ctrl {
 
 uvc_error_t uvc_init(uvc_context_t **ctx, struct libusb_context *usb_ctx);
 void uvc_exit(uvc_context_t *ctx);
+uvc_error_t uvc_set_num_transfer_bufs(uvc_context_t *ctx, int num_bufs);
 
 uvc_error_t uvc_get_device_list(
     uvc_context_t *ctx,
@@ -622,6 +636,12 @@ uvc_error_t uvc_get_stream_ctrl_format_size(
     int width, int height,
     int fps
     );
+
+uvc_error_t uvc_get_stream_ctrl_frame_desc(
+    uvc_device_handle_t *devh,
+    uvc_stream_ctrl_t *ctrl,
+    const uvc_frame_desc_t *frame,
+    uint32_t interval);
 
 uvc_error_t uvc_get_still_ctrl_format_size(
     uvc_device_handle_t *devh,
