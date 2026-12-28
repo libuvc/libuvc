@@ -82,6 +82,10 @@ int LIBUSB_CALL libusb_cancel_transfer(libusb_transfer *transfer) {
   return LIBUSB_SUCCESS;
 }
 
+int LIBUSB_CALL libusb_clear_halt(libusb_device_handle *, unsigned char) {
+  return LIBUSB_SUCCESS;
+}
+
 int LIBUSB_CALL libusb_control_transfer(libusb_device_handle *, uint8_t,
                                         uint8_t request, uint16_t, uint16_t,
                                         unsigned char *data, uint16_t length,

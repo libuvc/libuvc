@@ -6,14 +6,15 @@
  * number is higher than the last one it returned, and the callback thread
  * only if it differs from the last one it delivered.
  *
- * Nothing here needs USB. Streaming only submits and cancels transfers, so
- * this file stands in for those two libusb functions, and the tests complete
- * the transfers themselves.
+ * Nothing here needs USB. This file stands in for the few libusb functions
+ * that starting and stopping a stream call, and the tests complete the
+ * transfers themselves.
  */
 #include <gtest/gtest.h>
 
 #include <condition_variable>
 #include <cstring>
+#include <functional>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -27,6 +28,12 @@ namespace {
  * uvc_stream_stop() waits for them with the stream's lock held. */
 std::vector<std::thread> cancellers;
 
+/** Answers a request to clear an endpoint's halt, if set. */
+std::function<int(unsigned char endpoint)> on_clear_halt;
+
+/** Answers a commit with an error or 0, if set. */
+std::function<int(const std::vector<uint8_t> &)> on_commit;
+
 }  // namespace
 
 extern "C" {
@@ -39,6 +46,26 @@ int LIBUSB_CALL libusb_cancel_transfer(struct libusb_transfer *transfer) {
     transfer->actual_length = 0;
     transfer->callback(transfer);
   });
+  return 0;
+}
+
+int LIBUSB_CALL libusb_clear_halt(libusb_device_handle *,
+                                  unsigned char endpoint) {
+  return on_clear_halt ? on_clear_halt(endpoint) : 0;
+}
+
+int LIBUSB_CALL libusb_control_transfer(libusb_device_handle *, uint8_t,
+                                        uint8_t request, uint16_t value,
+                                        uint16_t, unsigned char *data,
+                                        uint16_t length, unsigned int) {
+  EXPECT_EQ(request, UVC_SET_CUR);
+  EXPECT_EQ(value, UVC_VS_COMMIT_CONTROL << 8);
+  int ret = on_commit ? on_commit({data, data + length}) : 0;
+  return ret < 0 ? ret : length;
+}
+
+int LIBUSB_CALL libusb_set_interface_alt_setting(libusb_device_handle *, int,
+                                                 int) {
   return 0;
 }
 
@@ -57,6 +84,8 @@ class RestartTest : public ::testing::Test {
                                      0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b,
                                      0x71};
     cancellers.clear();
+    on_clear_halt = nullptr;
+    on_commit = nullptr;
 
     frame_.prev = &frame_;
     frame_.parent = &format_;
@@ -244,6 +273,92 @@ TEST_F(RestartTest, HalfFrameIsNotReturnedByTheNextRun) {
   EXPECT_EQ(Poll(), -1);
   SendPayload(0x20, kFrameBytes / 2, true);
   EXPECT_EQ(Poll(), 0x20);
+}
+
+/** A bulk camera was not told that its stream had stopped, and a Sony FX30 then
+ * gave no picture at the next start. Clear its endpoint's halt once all
+ * transfers have ended. The stop succeeds whatever the camera answers. An
+ * isochronous camera doesn't get the request. */
+TEST_F(RestartTest, StopClearsTheHaltOfABulkEndpoint) {
+  std::vector<int> cleared;
+  int answer = LIBUSB_SUCCESS;
+  on_clear_halt = [&](unsigned char endpoint) {
+    for (auto *transfer : transfers_)
+      EXPECT_EQ(transfer, nullptr);
+    cleared.push_back(endpoint);
+    return answer;
+  };
+
+  ASSERT_EQ(Start(), UVC_SUCCESS);
+  EXPECT_EQ(cleared, std::vector<int>());
+  Stop();
+  EXPECT_EQ(cleared, std::vector<int>{0x81});
+
+  answer = LIBUSB_ERROR_PIPE;
+  ASSERT_EQ(Start(), UVC_SUCCESS);
+  Stop();
+  EXPECT_EQ(cleared, (std::vector<int>{0x81, 0x81}));
+
+  /* A second altsetting makes the interface isochronous. */
+  struct libusb_endpoint_descriptor endpoint{};
+  endpoint.bEndpointAddress = 0x81;
+  endpoint.wMaxPacketSize = 64;
+  struct libusb_interface_descriptor altsettings[] = {altsetting_, altsetting_};
+  altsettings[1].bAlternateSetting = 1;
+  altsettings[1].bNumEndpoints = 1;
+  altsettings[1].endpoint = &endpoint;
+  interface_.altsetting = altsettings;
+  interface_.num_altsetting = 2;
+  cleared.clear();
+  ASSERT_EQ(Start(), UVC_SUCCESS);
+  Stop();
+  EXPECT_EQ(cleared, std::vector<int>());
+}
+
+/** A bulk camera may end its stream when the halt is cleared, and then only a
+ * commit starts it again. So the next start sends the format again, unless the
+ * application just did. If the camera refuses it, the start fails, and the next
+ * one tries again. A camera that refused to clear the halt gets no commit. */
+TEST_F(RestartTest, BulkRestartCommitsTheFormatAgain) {
+  std::vector<std::vector<uint8_t>> commits;
+  int answer = 0;
+  on_commit = [&](const std::vector<uint8_t> &data) {
+    for (auto *transfer : transfers_)
+      EXPECT_EQ(transfer, nullptr);
+    commits.push_back(data);
+    return answer;
+  };
+  uvc_stream_ctrl_t ctrl = strmh_.cur_ctrl;
+  ctrl.bInterfaceNumber = 1;
+  ctrl.dwFrameInterval = 333333;
+
+  ASSERT_EQ(uvc_stream_ctrl(&strmh_, &ctrl), UVC_SUCCESS);
+  ASSERT_EQ(Start(), UVC_SUCCESS);
+  Stop();
+  EXPECT_EQ(commits.size(), 1u);
+
+  ASSERT_EQ(Start(), UVC_SUCCESS);
+  ASSERT_EQ(commits.size(), 2u);
+  EXPECT_EQ(commits[1], commits[0]);
+  Stop();
+
+  ASSERT_EQ(uvc_stream_ctrl(&strmh_, &ctrl), UVC_SUCCESS);
+  ASSERT_EQ(Start(), UVC_SUCCESS);
+  EXPECT_EQ(commits.size(), 3u);
+  Stop();
+
+  answer = LIBUSB_ERROR_PIPE;
+  EXPECT_EQ(Start(), UVC_ERROR_PIPE);
+  EXPECT_FALSE(strmh_.running);
+  EXPECT_EQ(commits.size(), 4u);
+  answer = 0;
+  ASSERT_EQ(Start(), UVC_SUCCESS);
+  EXPECT_EQ(commits.size(), 5u);
+
+  on_clear_halt = [](unsigned char) { return LIBUSB_ERROR_PIPE; };
+  Stop();
+  ASSERT_EQ(Start(), UVC_SUCCESS);
+  EXPECT_EQ(commits.size(), 5u);
 }
 
 void Received(uvc_frame_t *frame, void *ptr) {

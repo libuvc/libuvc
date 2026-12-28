@@ -83,6 +83,11 @@ extern "C" int LIBUSB_CALL libusb_cancel_transfer(libusb_transfer *) {
   return LIBUSB_SUCCESS;
 }
 
+extern "C" int LIBUSB_CALL libusb_clear_halt(libusb_device_handle *,
+                                             unsigned char) {
+  return LIBUSB_SUCCESS;
+}
+
 extern "C" void _uvc_process_payload(uvc_stream_handle_t *strmh,
                                      uint8_t *payload, size_t payload_len);
 extern "C" void _uvc_populate_frame(uvc_stream_handle_t *strmh);

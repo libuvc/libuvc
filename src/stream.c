@@ -470,6 +470,7 @@ uvc_error_t uvc_stream_ctrl(uvc_stream_handle_t *strmh, uvc_stream_ctrl_t *ctrl)
   }
 
   strmh->cur_ctrl = *ctrl;
+  strmh->commit_next = 0;
 
   pthread_mutex_unlock(&strmh->cb_mutex);
   return UVC_SUCCESS;
@@ -1240,6 +1241,8 @@ fail:
  * @param cb   User callback function. See {uvc_frame_callback_t} for restrictions.
  * @param flags Stream setup flags: zero or UVC_STREAM_NOTIFY_LOSS. The lower bit
  * is reserved for backward compatibility.
+ * @return An error if, among others, a bulk camera refuses the format, which is
+ * sent again after a stop. The stream can then be started again.
  */
 uvc_error_t uvc_stream_start(
     uvc_stream_handle_t *strmh,
@@ -1306,6 +1309,15 @@ uvc_error_t uvc_stream_start(
   /* A VS interface uses isochronous transfers iff it has multiple altsettings.
    * (UVC 1.5: 2.4.3. VideoStreaming Interface) */
   isochronous = interface->num_altsetting > 1;
+
+  /* A bulk camera may end the stream when uvc_stream_stop() clears the halt,
+   * and then only starts again on a commit. uvcvideo commits at every start. */
+  if (strmh->commit_next) {
+    ret = uvc_query_stream_ctrl(strmh->devh, ctrl, 0, UVC_SET_CUR);
+    if (ret != UVC_SUCCESS)
+      goto fail;
+    strmh->commit_next = 0;
+  }
 
   if (isochronous) {
     UVC_DEBUG("isochronous transfer mode:  num_altsetting=%d", interface->num_altsetting);
@@ -1721,6 +1733,7 @@ void uvc_stop_streaming(uvc_device_handle_t *devh) {
  * @param devh UVC device
  */
 uvc_error_t uvc_stream_stop(uvc_stream_handle_t *strmh) {
+  const struct libusb_interface *interface;
   int i;
 
   if (!strmh->running)
@@ -1755,12 +1768,29 @@ uvc_error_t uvc_stream_stop(uvc_stream_handle_t *strmh) {
   pthread_cond_broadcast(&strmh->cb_cond);
   pthread_mutex_unlock(&strmh->cb_mutex);
 
-  /** @todo stop the actual stream, camera side? */
-
   if (strmh->user_cb) {
     /* wait for the thread to stop (triggered by
      * LIBUSB_TRANSFER_CANCELLED transfer) */
     pthread_join(strmh->cb_thread, NULL);
+  }
+
+  /* UVC has no way to tell a bulk camera that its stream stopped. Clear the
+   * endpoint's halt, as Linux's uvcvideo and Windows do. Without it, a camera
+   * was seen to fail every transfer of the next start. The stream has ended
+   * either way, so a camera that refuses the request or is gone doesn't fail
+   * the stop. It may still be streaming and refuse a commit, so the next start
+   * sends none. An isochronous camera is told by altsetting 0 when its
+   * interface is released. */
+  interface = uvc_find_interface(strmh->devh->info->config,
+                                 strmh->stream_if->bInterfaceNumber);
+  if (interface->num_altsetting == 1) {
+    int ret = libusb_clear_halt(strmh->devh->usb_devh,
+                                strmh->stream_if->bEndpointAddress);
+    if (ret != LIBUSB_SUCCESS) {
+      UVC_DEBUG("libusb_clear_halt failed: %d", ret);
+    } else {
+      strmh->commit_next = 1;
+    }
   }
 
   return UVC_SUCCESS;
