@@ -70,6 +70,11 @@ YUV stream from a UVC device such as a standard webcam.
 \include example.c
 
 */
+#include <stdarg.h>
+
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 
 /**
  * @defgroup init Library initialization/deinitialization
@@ -190,6 +195,123 @@ void uvc_start_handler_thread(uvc_context_t *ctx) {
   if (ctx->own_usb_ctx) {
     ctx->kill_handler_thread = 0;
     pthread_create(&ctx->handler_thread, NULL, _uvc_handle_events, (void*) ctx);
+  }
+}
+
+
+#ifdef UVC_DEBUGGING
+#define UVC_LOG_LEVEL_DEFAULT UVC_LOG_LEVEL_DEBUG
+#else
+#define UVC_LOG_LEVEL_DEFAULT UVC_LOG_LEVEL_NONE
+#endif
+
+/** @internal Most verbose level that is emitted; checked by uvc_log() */
+volatile uvc_log_level_t uvc_log_level = UVC_LOG_LEVEL_DEFAULT;
+static uvc_log_func_t *volatile uvc_log_func = NULL;
+#define UVC_LOG_LINE_MAX_LEN 1024
+
+/** @brief Send libuvc's log messages to a function of your own
+ * @ingroup init
+ *
+ * By default, messages go to logcat on Android and to stderr elsewhere.
+ * Installing a function does not enable logging: call uvc_log_set_level()
+ * as well, unless libuvc was built with ENABLE_UVC_DEBUGGING, which enables
+ * it from the start.
+ *
+ * The function may be called from any thread, including libuvc's event
+ * handler thread, so it must be thread-safe. Set it before opening devices.
+ *
+ * @param func Function that receives each message, or NULL to restore the
+ *   default output
+ */
+void uvc_log_set_function(uvc_log_func_t *func) {
+  uvc_log_func = func;
+}
+
+/** @brief Set the most verbose level of messages that libuvc emits
+ * @ingroup init
+ *
+ * The default is UVC_LOG_LEVEL_NONE, or UVC_LOG_LEVEL_DEBUG if libuvc was
+ * built with ENABLE_UVC_DEBUGGING. Messages more verbose than the level are
+ * discarded without being formatted, so leaving logging compiled in costs
+ * little.
+ *
+ * @param log_level Most verbose level to emit, or UVC_LOG_LEVEL_NONE to
+ *   discard all messages
+ */
+void uvc_log_set_level(uvc_log_level_t log_level) {
+  uvc_log_level = log_level;
+}
+
+/** @brief Get the level set with uvc_log_set_level()
+ * @ingroup init
+ *
+ * @return Most verbose level that is emitted
+ */
+uvc_log_level_t uvc_log_get_level(void) {
+  return uvc_log_level;
+}
+
+/** @internal Last path component, for both '/' and '\\' separators. Unlike
+ * POSIX basename(), it never modifies its argument and exists on Windows. */
+static const char *uvc_log_basename(const char *path) {
+  const char *base = path;
+  const char *p;
+
+  for (p = path; *p; p++) {
+    if (*p == '/' || *p == '\\')
+      base = p + 1;
+  }
+  return base;
+}
+
+#ifdef __ANDROID__
+/** @internal Translate a libuvc log level to an Android log priority */
+static android_LogPriority uvc_log_level_to_android(uvc_log_level_t log_level) {
+  switch (log_level) {
+  case UVC_LOG_LEVEL_NONE:
+    return ANDROID_LOG_SILENT;
+  case UVC_LOG_LEVEL_ERROR:
+    return ANDROID_LOG_ERROR;
+  case UVC_LOG_LEVEL_WARNING:
+    return ANDROID_LOG_WARN;
+  case UVC_LOG_LEVEL_INFO:
+    return ANDROID_LOG_INFO;
+  case UVC_LOG_LEVEL_DEBUG:
+    return ANDROID_LOG_DEBUG;
+  }
+  return ANDROID_LOG_DEFAULT;
+}
+#endif
+
+/** @internal Format a log message and pass it to the log function.
+ * Called through UVC_DEBUG() and friends. Messages more verbose than
+ * uvc_log_level are discarded before they are formatted.
+ */
+void uvc_log(uvc_log_level_t log_level, const char *filename, int line, const char *function,
+             const char *format, ...) {
+  if (log_level == UVC_LOG_LEVEL_NONE || log_level > uvc_log_level) {
+    return;
+  }
+
+  char buf_line[UVC_LOG_LINE_MAX_LEN];
+  uvc_log_func_t *func = uvc_log_func;
+  va_list args;
+
+  va_start(args, format);
+  vsnprintf(buf_line, sizeof(buf_line), format, args);
+  va_end(args);
+
+  if (func) {
+    func(log_level, filename, line, function, buf_line);
+  } else {
+#ifdef __ANDROID__
+    __android_log_print(uvc_log_level_to_android(log_level), "libuvc", "[%s:%u] %s - %s",
+                        uvc_log_basename(filename), line, function, buf_line);
+#else
+    fprintf(stderr, "[%s:%u] %s - %s\n",
+            uvc_log_basename(filename), line, function, buf_line);
+#endif
   }
 }
 

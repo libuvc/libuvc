@@ -855,6 +855,35 @@ uvc_error_t uvc_mjpeg2rgb(uvc_frame_t *in, uvc_frame_t *out);
 uvc_error_t uvc_mjpeg2gray(uvc_frame_t *in, uvc_frame_t *out);
 #endif
 
+/** @brief Log levels, from least to most verbose
+ * @ingroup init
+ *
+ * Setting a level with uvc_log_set_level() emits the messages of that level
+ * and of the levels before it. UVC_LOG_LEVEL_NONE turns logging off.
+ */
+typedef enum {
+    UVC_LOG_LEVEL_NONE = 0,
+    UVC_LOG_LEVEL_ERROR,
+    UVC_LOG_LEVEL_WARNING,
+    UVC_LOG_LEVEL_INFO,
+    UVC_LOG_LEVEL_DEBUG,
+} uvc_log_level_t;
+
+/** @brief Receives one formatted libuvc log message
+ * @ingroup init
+ *
+ * @param log_level Level of the message
+ * @param filename Source file that emitted the message
+ * @param line Line in that file
+ * @param function Function that emitted the message
+ * @param log The message, already formatted, without a trailing newline
+ */
+typedef void (uvc_log_func_t)(uvc_log_level_t log_level, const char *filename, int line, const char *function, const char *log);
+
+void uvc_log_set_function(uvc_log_func_t *func);
+void uvc_log_set_level(uvc_log_level_t log_level);
+uvc_log_level_t uvc_log_get_level(void);
+
 #ifdef __cplusplus
 }
 #endif
