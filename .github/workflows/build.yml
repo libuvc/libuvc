@@ -258,8 +258,26 @@ jobs:
       - name: Build
         run: cmake --build build --config Release
 
+      # Test-Path only prints False: exit non-zero to fail the step.
       - name: Check example was built
-        run: Test-Path build/Release/example.exe
+        run: if (!(Test-Path build/Release/example.exe)) { exit 1 }
+
+      # Named as MinGW names them: libuvc.dll and its import library
+      # libuvc.lib; the static library is libuvc.lib alone, or
+      # libuvc_static.lib next to the DLL's.
+      - name: Check library names
+        run: |
+          $want = @{
+            Both   = 'libuvc.dll', 'libuvc.lib', 'libuvc_static.lib'
+            Shared = 'libuvc.dll', 'libuvc.lib'
+            Static = @('libuvc.lib')
+          }['${{ matrix.target }}']
+          $missing = $want | Where-Object { !(Test-Path "build/Release/$_") }
+          if ($missing) {
+            "missing: $missing"
+            Get-ChildItem build/Release -Filter *uvc*
+            exit 1
+          }
 
       - name: Run tests
         if: matrix.target != 'Shared'
