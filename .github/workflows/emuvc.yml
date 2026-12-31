@@ -33,7 +33,7 @@ concurrency:
 jobs:
   suite:
     # The runners emuvc's own CI uses. On macOS, emuvc's libusb replacement
-    # stands in for the real one through DYLD_LIBRARY_PATH.
+    # stands in for the real one through DYLD_LIBRARY_PATH (Windows: below).
     runs-on: ${{ matrix.os }}
 
     strategy:
@@ -113,4 +113,82 @@ jobs:
 
       # rust-cache saves all of emuvc/target/: keep only cargo's outputs there.
       - if: always()
+        run: rm -rf emuvc/target/libuvc-*
+
+  # Windows: MSYS2's UCRT64 environment, as in emuvc's own CI. Its libusb
+  # replacement is a DLL put next to the test programs as libusb-1.0.dll.
+  suite-windows:
+    runs-on: windows-latest
+
+    name: emuvc suite, Windows (advisory)
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: libuvc
+
+      - uses: actions/checkout@v5
+        with:
+          repository: drinkcat/emuvc
+          ref: ${{ inputs.emuvc_ref || 'main' }}
+          path: emuvc
+
+      - name: Install Rust
+        working-directory: emuvc
+        run: rustup toolchain install # the version in emuvc's rust-toolchain.toml
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: emuvc
+
+      # UCRT64: the C runtime of Rust's MSVC target too, so libuvc and
+      # emuvc's DLL share one heap.
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          path-type: inherit
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-libjpeg-turbo
+            mingw-w64-ucrt-x86_64-libusb
+
+      - name: Run the suite
+        id: suite
+        continue-on-error: true
+        shell: msys2 {0}
+        working-directory: emuvc
+        env:
+          CMAKE_GENERATOR: Ninja
+          LIBUVC_TEST_NAME: Windows
+        run: |
+          LIBUVC_SRC="$(cygpath -u "$GITHUB_WORKSPACE")/libuvc" \
+            LIBUVC_TEST_MARKDOWN="$(cygpath -u "$RUNNER_TEMP")/report.md" \
+            scripts/libuvc-test.sh
+
+      - name: Job summary
+        if: ${{ !cancelled() }}
+        shell: msys2 {0}
+        run: |
+          f="$(cygpath -u "$RUNNER_TEMP")/report.md"
+          if [ -f "$f" ]; then
+            cat "$f" >> "$(cygpath -u "$GITHUB_STEP_SUMMARY")"
+          else
+            echo "No report: the suite stopped before running, see the log (build log: emuvc/target/libuvc-build.log)." >> "$(cygpath -u "$GITHUB_STEP_SUMMARY")"
+          fi
+          if [ "${{ steps.suite.outcome }}" = failure ]; then
+            echo "::warning title=emuvc suite, Windows (advisory)::The emuvc suite failed, see the job summary. This does not block the change."
+          fi
+
+      - name: libuvc build log
+        if: ${{ steps.suite.outcome == 'failure' }}
+        shell: msys2 {0}
+        run: tail -50 emuvc/target/libuvc-build.log || true
+
+      # rust-cache saves all of emuvc/target/: keep only cargo's outputs there.
+      - if: always()
+        shell: msys2 {0}
         run: rm -rf emuvc/target/libuvc-*
