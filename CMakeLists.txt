@@ -121,6 +121,11 @@ if(BUILD_UVC_SHARED)
     # other platforms.
     WINDOWS_EXPORT_ALL_SYMBOLS ON
   )
+  if(MSVC)
+    # libuvc.dll and its import library libuvc.lib, as MinGW names them
+    # (libuvc.dll, libuvc.dll.a) and like libusb-1.0.dll.
+    set_target_properties(uvc PROPERTIES PREFIX lib IMPORT_PREFIX lib)
+  endif()
   list(APPEND UVC_TARGETS uvc)
   if(NOT LibUVC_STATIC)  
     add_library(LibUVC::UVC ALIAS uvc)
@@ -137,9 +142,12 @@ if(BUILD_UVC_STATIC)
     # Exported name of target within namespace LibUVC
     EXPORT_NAME UVCStatic
   )
-  if(MSVC AND BUILD_UVC_SHARED)
-    # The DLL's import library is uvc.lib already.
-    set_target_properties(uvc_static PROPERTIES OUTPUT_NAME uvc_static)
+  if(MSVC)
+    set_target_properties(uvc_static PROPERTIES PREFIX lib)
+    if(BUILD_UVC_SHARED)
+      # The DLL's import library is libuvc.lib already.
+      set_target_properties(uvc_static PROPERTIES OUTPUT_NAME uvc_static)
+    endif()
   endif()
   list(APPEND UVC_TARGETS uvc_static)
   add_library(LibUVC::UVCStatic ALIAS uvc_static)
